@@ -13,7 +13,7 @@ import {
   triggerMp4Download,
   type ExportProgress,
 } from '@/engine/exportEngine';
-import { publishToExplore } from '@/lib/exploreStore';
+import { attachAfterVideoToTemplate, publishToExplore } from '@/lib/exploreStore';
 import { cn, formatBytes } from '@/lib/utils';
 import { useProjectStore } from '@/store/useProjectStore';
 import type { ExportOptions, ExportQualityPreset } from '@/types/project';
@@ -64,6 +64,7 @@ const ASPECT_OPTIONS: Array<{ value: ExportOptions['aspect']; label: string }> =
 export function ExportModal({ open, onClose, onOpenExplore }: ExportModalProps) {
   const {
     projectName,
+    activeRemoteTemplateId,
     referenceFile,
     referenceUrl,
     customAudioFile,
@@ -130,35 +131,56 @@ export function ExportModal({ open, onClose, onOpenExplore }: ExportModalProps) 
       setOutputBlob(blob);
       triggerMp4Download(blob, projectName);
 
-      // Auto-publish Before & After + anonymized blueprint to Explore (Neon Cloud + IndexedDB)
+      // If user remixed an official template without an After video yet, upgrade it in place!
       try {
-        const { syncedRemote } = await publishToExplore({
-          title: templateTitle.trim() || projectName || 'My CUTSYNC Edit',
-          creator: creatorName.trim() || 'Creator',
-          duration: metadata.duration,
-          aspect: exportOptions.aspect,
-          beforeFile: referenceFile,
-          afterBlob: blob,
-          slots,
-          beats,
-          captions,
-        });
-        toast.success(
-          syncedRemote
-            ? 'Exported & published to Explore (Cloud)!'
-            : 'Exported & added to Explore Templates (Local)!',
-          {
-            action: onOpenExplore
-              ? {
-                  label: 'View in Explore',
-                  onClick: () => {
-                    onClose();
-                    onOpenExplore();
-                  },
-                }
-              : undefined,
+        let message = 'Exported & added to Explore Templates (Local)!';
+        if (activeRemoteTemplateId !== null) {
+          const upgraded = await attachAfterVideoToTemplate(activeRemoteTemplateId, blob);
+          if (upgraded.updated) {
+            message = 'Exported & featured side-by-side in Explore!';
+          } else {
+            const { syncedRemote } = await publishToExplore({
+              title: templateTitle.trim() || projectName || 'My CUTSYNC Edit',
+              creator: creatorName.trim() || 'Creator',
+              duration: metadata.duration,
+              aspect: exportOptions.aspect,
+              beforeFile: referenceFile,
+              afterBlob: blob,
+              slots,
+              beats,
+              captions,
+            });
+            message = syncedRemote
+              ? 'Exported & published to Explore (Cloud)!'
+              : 'Exported & added to Explore Templates (Local)!';
           }
-        );
+        } else {
+          const { syncedRemote } = await publishToExplore({
+            title: templateTitle.trim() || projectName || 'My CUTSYNC Edit',
+            creator: creatorName.trim() || 'Creator',
+            duration: metadata.duration,
+            aspect: exportOptions.aspect,
+            beforeFile: referenceFile,
+            afterBlob: blob,
+            slots,
+            beats,
+            captions,
+          });
+          message = syncedRemote
+            ? 'Exported & published to Explore (Cloud)!'
+            : 'Exported & added to Explore Templates (Local)!';
+        }
+        toast.success(message, {
+          action: onOpenExplore
+            ? {
+                label: 'View in Explore',
+                onClick: () => {
+                  onClose();
+                  onOpenExplore();
+                },
+              }
+            : undefined,
+        });
       } catch {
         toast.success(`MP4 exported (${formatBytes(blob.size)})`);
       }

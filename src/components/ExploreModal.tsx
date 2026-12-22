@@ -1,5 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
-import { X, Compass, Trash2, Sparkles, Play, Pause, Wand2, Cloud, HardDrive } from 'lucide-react';
+import {
+  X,
+  Compass,
+  Trash2,
+  Sparkles,
+  Play,
+  Pause,
+  Wand2,
+  Cloud,
+  HardDrive,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -53,8 +65,7 @@ export function ExploreModal({ open, onClose, onUseTemplate }: ExploreModalProps
       void incrementRemoteTemplateUse(item.remote.id);
 
       const slots = item.parsedBlueprint.slots;
-      const inferredDuration =
-        slots.length > 0 ? slots[slots.length - 1].endTime : 10;
+      const inferredDuration = slots.length > 0 ? slots[slots.length - 1].endTime : 10;
 
       const record: ExploreTemplateRecord = {
         id: `remote_${item.remote.id}`,
@@ -81,7 +92,6 @@ export function ExploreModal({ open, onClose, onUseTemplate }: ExploreModalProps
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
       <div className="flex max-h-[88vh] w-full max-w-4xl flex-col rounded-2xl border border-white/10 bg-[#111114] shadow-2xl">
-        {/* Header */}
         <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
           <div className="flex items-center gap-2.5">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-accent-soft text-[#C4B5FD]">
@@ -104,7 +114,6 @@ export function ExploreModal({ open, onClose, onUseTemplate }: ExploreModalProps
           </button>
         </div>
 
-        {/* Body */}
         <div className="min-h-0 flex-1 overflow-y-auto p-5">
           {loading ? (
             <div className="py-12 text-center text-xs text-text-secondary">
@@ -115,7 +124,8 @@ export function ExploreModal({ open, onClose, onUseTemplate }: ExploreModalProps
               <Sparkles className="mb-2 h-6 w-6 text-[#8B5CF6]" />
               <p className="text-sm font-medium text-text-primary">No published templates yet</p>
               <p className="mt-1 max-w-xs text-xs text-text-muted">
-                Export an edit with the consent checkbox ticked to publish its Before &amp; After showcase here automatically.
+                Export an edit with the consent checkbox ticked — or publish an official template from{' '}
+                <code className="font-mono text-[#C4B5FD]">/#admin</code>.
               </p>
             </div>
           ) : (
@@ -158,13 +168,17 @@ function ExploreTemplateCard({
   const beforeRef = useRef<HTMLVideoElement>(null);
   const afterRef = useRef<HTMLVideoElement>(null);
   const [beforeUrl, setBeforeUrl] = useState('');
-  const [afterUrl, setAfterUrl] = useState('');
+  const [afterUrl, setAfterUrl] = useState<string | null>(null);
   const [playing, setPlaying] = useState(true);
+  const [muted, setMuted] = useState(true);
+
+  const hasAfter =
+    item.kind === 'local' || Boolean(item.remote.after_video_url);
 
   useEffect(() => {
     if (item.kind === 'remote') {
       setBeforeUrl(item.remote.before_video_url);
-      setAfterUrl(item.remote.after_video_url || item.remote.before_video_url);
+      setAfterUrl(item.remote.after_video_url || null);
       return;
     }
     const bUrl = URL.createObjectURL(item.local.beforeBlob);
@@ -180,15 +194,15 @@ function ExploreTemplateCard({
   const togglePlay = () => {
     const b = beforeRef.current;
     const a = afterRef.current;
-    if (!b || !a) return;
+    if (!b) return;
     if (playing) {
       b.pause();
-      a.pause();
+      a?.pause();
       setPlaying(false);
     } else {
-      a.currentTime = b.currentTime;
+      if (a) a.currentTime = b.currentTime;
       void b.play().catch(() => {});
-      void a.play().catch(() => {});
+      if (a) void a.play().catch(() => {});
       setPlaying(true);
     }
   };
@@ -205,20 +219,23 @@ function ExploreTemplateCard({
       : slots.length > 0
       ? slots[slots.length - 1].endTime
       : 0;
+  const isOfficial = item.kind === 'remote' && item.remote.is_official;
 
   return (
     <div className="flex flex-col overflow-hidden rounded-xl border border-white/10 bg-[#09090B]">
+      {/* Adaptive Side-by-Side Showcase */}
       <div
         onClick={togglePlay}
         className="relative grid cursor-pointer grid-cols-2 gap-px bg-white/10"
       >
+        {/* Left Half: ORIGINAL / BEFORE */}
         <div className="relative aspect-[9/14] bg-black">
           {beforeUrl && (
             <video
               ref={beforeRef}
               src={beforeUrl}
               autoPlay
-              muted
+              muted={muted}
               loop
               playsInline
               onTimeUpdate={(e) => {
@@ -231,12 +248,26 @@ function ExploreTemplateCard({
             />
           )}
           <span className="absolute left-2 top-2 rounded bg-black/75 px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-wide text-text-secondary">
-            Before
+            {hasAfter ? 'Before' : 'Original'}
           </span>
+
+          {/* Mute / Unmute toggle */}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setMuted((m) => !m);
+            }}
+            className="absolute bottom-2 left-2 flex h-7 w-7 items-center justify-center rounded-full bg-black/70 text-white backdrop-blur hover:bg-accent"
+            title={muted ? 'Unmute preview' : 'Mute preview'}
+          >
+            {muted ? <VolumeX className="h-3 w-3" /> : <Volume2 className="h-3 w-3" />}
+          </button>
         </div>
 
-        <div className="relative aspect-[9/14] bg-black">
-          {afterUrl && (
+        {/* Right Half: AFTER (if exists) OR "Be the first to recreate this" placeholder */}
+        {hasAfter && afterUrl ? (
+          <div className="relative aspect-[9/14] bg-black">
             <video
               ref={afterRef}
               src={afterUrl}
@@ -246,11 +277,31 @@ function ExploreTemplateCard({
               playsInline
               className="h-full w-full object-cover"
             />
-          )}
-          <span className="absolute right-2 top-2 rounded bg-accent/90 px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-wide text-white">
-            After
-          </span>
-        </div>
+            <span className="absolute right-2 top-2 rounded bg-accent/90 px-1.5 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-wide text-white">
+              Recreated
+            </span>
+          </div>
+        ) : (
+          <div
+            onClick={(e) => {
+              e.stopPropagation();
+              onUse();
+            }}
+            className="relative flex aspect-[9/14] flex-col items-center justify-center bg-[#111114] p-4 text-center"
+          >
+            <div className="flex h-full w-full flex-col items-center justify-center rounded-lg border border-dashed border-[#7C3AED]/50 bg-[#7C3AED]/[0.04] px-3">
+              <span className="mb-2 rounded-full border border-[#7C3AED]/40 bg-[#7C3AED]/15 px-2 py-0.5 font-mono text-[9px] font-semibold uppercase tracking-wider text-[#C4B5FD]">
+                Be the first
+              </span>
+              <p className="text-xs font-semibold leading-snug text-[#FAFAFA]">
+                Be the first to recreate this
+              </p>
+              <p className="mt-1.5 text-[10px] leading-relaxed text-[#A1A1AA]">
+                Swap in your own clips &amp; get featured side-by-side.
+              </p>
+            </div>
+          </div>
+        )}
 
         <button
           type="button"
@@ -259,17 +310,25 @@ function ExploreTemplateCard({
             togglePlay();
           }}
           className="absolute bottom-2 right-2 flex h-7 w-7 items-center justify-center rounded-full bg-black/70 text-white backdrop-blur hover:bg-accent"
-          title={playing ? 'Pause both' : 'Play both in sync'}
+          title={playing ? 'Pause' : 'Play'}
         >
           {playing ? <Pause className="h-3 w-3" /> : <Play className="ml-0.5 h-3 w-3" />}
         </button>
       </div>
 
+      {/* Info + Use Template */}
       <div className="flex flex-1 flex-col justify-between gap-3 p-3.5">
         <div>
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
-              <h3 className="truncate text-sm font-semibold text-text-primary">{title}</h3>
+              <div className="flex items-center gap-1.5">
+                <h3 className="truncate text-sm font-semibold text-text-primary">{title}</h3>
+                {isOfficial && (
+                  <Badge variant="default" className="px-1.5 py-0 text-[9px]">
+                    Official
+                  </Badge>
+                )}
+              </div>
               <p className="text-[11px] text-text-muted">by {creator}</p>
             </div>
             <div className="flex shrink-0 items-center gap-1">
@@ -304,7 +363,7 @@ function ExploreTemplateCard({
               </Badge>
             )}
             <Badge variant="neutral" className="tabular-nums">
-              {slots.length} slots
+              {slots.length} Cuts
             </Badge>
             {bpm > 0 && (
               <Badge variant="default" className="tabular-nums">
@@ -313,7 +372,7 @@ function ExploreTemplateCard({
             )}
             {captionCount > 0 && (
               <Badge variant="success" className="tabular-nums">
-                {captionCount} captions
+                {captionCount} Captions
               </Badge>
             )}
           </div>

@@ -528,6 +528,68 @@ async def increment_template_use(template_id: int):
     return {"ok": True}
 
 
+@app.patch("/api/templates/{template_id}/after")
+async def attach_after_video(
+    template_id: int,
+    after_video: UploadFile = File(...),
+):
+    """
+    Upgrades an official template that has after_video_url = NULL by attaching
+    the first user's recreated After MP4 (turns the card into a Side-by-Side showcase).
+    """
+    if db_pool is None:
+        raise HTTPException(status_code=503, detail="PostgreSQL database is not connected.")
+
+    async with db_pool.acquire() as conn:
+        existing = await conn.fetchrow(
+            "SELECT id, after_video_url FROM templates WHERE id = $1",
+            template_id,
+        )
+    if not existing:
+        raise HTTPException(status_code=404, detail="Template not found.")
+
+    if existing["after_video_url"]:
+        return {"updated": False, "after_video_url": existing["after_video_url"]}
+
+    after_tmp = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False)
+    after_path = after_tmp.name
+    after_public_id: Optional[str] = None
+
+    try:
+        after_bytes = await after_video.read()
+        if len(after_bytes) > MAX_BYTES:
+            raise HTTPException(status_code=413, detail="After video exceeds 50 MB limit.")
+        after_tmp.write(after_bytes)
+        after_tmp.close()
+
+        after_url, after_public_id = await asyncio.to_thread(
+            _upload_video_to_cloudinary, after_path
+        )
+
+        async with db_pool.acquire() as conn:
+            await conn.execute(
+                """
+                UPDATE templates
+                SET after_video_url = $1,
+                    after_public_id = $2,
+                    uses_count = uses_count + 1
+                WHERE id = $3 AND after_video_url IS NULL
+                """,
+                after_url,
+                after_public_id,
+                template_id,
+            )
+
+        return {"updated": True, "after_video_url": after_url}
+    except Exception:
+        await asyncio.to_thread(_delete_from_cloudinary, after_public_id)
+        raise
+    finally:
+        if not after_tmp.closed:
+            after_tmp.close()
+        _cleanup_file(after_path)
+
+
 @app.post("/api/fetch-reel")
 @limiter.limit("10/minute")
 async def fetch_reel(request: Request, payload: FetchReelRequest):

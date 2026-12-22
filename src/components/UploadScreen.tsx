@@ -215,7 +215,11 @@ export function UploadScreen({ onStartAnalysis }: UploadScreenProps) {
 
       const file = new File([blob], 'fetched-reel.mp4', { type: 'video/mp4' });
       await handleFile(file, trimmed);
-      toast.success('Video fetched! Ready to analyse.');
+      // Auto-analyse immediately after fetching URL so user lands straight in Studio!
+      const effectiveTextMode: TextDetectionMode =
+        textMode === 'vision' && !apiKey.trim() ? 'local' : textMode;
+      toast.success('Video fetched — starting auto-analysis...');
+      onStartAnalysis({ textMode: effectiveTextMode, geminiApiKey: apiKey.trim() });
     } catch {
       const msg = 'Backend not running. Start it with: uvicorn main:app --port 8000';
       toast.error(msg);

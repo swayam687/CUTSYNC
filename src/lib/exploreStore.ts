@@ -190,4 +190,73 @@ export async function incrementRemoteTemplateUse(templateId: number): Promise<vo
   }
 }
 
+export async function attachAfterVideoToTemplate(
+  templateId: number,
+  afterBlob: Blob
+): Promise<{ updated: boolean; after_video_url?: string }> {
+  try {
+    const form = new FormData();
+    form.append('after_video', afterBlob, 'after.mp4');
+    const res = await fetch(`${getApiBaseUrl()}/api/templates/${templateId}/after`, {
+      method: 'PATCH',
+      body: form,
+    });
+    if (!res.ok) return { updated: false };
+    return (await res.json()) as { updated: boolean; after_video_url?: string };
+  } catch {
+    return { updated: false };
+  }
+}
+
+export async function deleteRemoteTemplate(
+  templateId: number,
+  adminSecret: string
+): Promise<boolean> {
+  const res = await fetch(`${getApiBaseUrl()}/api/templates/${templateId}`, {
+    method: 'DELETE',
+    headers: { 'X-Admin-Secret': adminSecret },
+  });
+  return res.ok;
+}
+
+export async function publishOfficialTemplate(params: {
+  adminSecret: string;
+  title: string;
+  creator: string;
+  tags: string;
+  sourceUrl?: string;
+  isFeatured: boolean;
+  beforeFile: File;
+  blueprint: ExploreTemplateRecord['blueprint'] & { duration: number; aspect: string };
+}): Promise<RemoteExploreTemplate> {
+  const form = new FormData();
+  form.append('title', params.title.trim() || 'Official CUTSYNC Template');
+  form.append('creator_name', params.creator.trim() || 'CUTSYNC Official');
+  form.append('tags', params.tags.trim());
+  form.append('blueprint_json', JSON.stringify(params.blueprint));
+  if (params.sourceUrl) form.append('source_url', params.sourceUrl);
+  form.append('is_official', 'true');
+  form.append('is_featured', params.isFeatured ? 'true' : 'false');
+  form.append('before_video', params.beforeFile, params.beforeFile.name || 'reference.mp4');
+
+  const res = await fetch(`${getApiBaseUrl()}/api/templates`, {
+    method: 'POST',
+    headers: { 'X-Admin-Secret': params.adminSecret },
+    body: form,
+  });
+
+  if (!res.ok) {
+    let msg = `Publish failed (${res.status})`;
+    try {
+      const data = (await res.json()) as { detail?: string; error?: string };
+      msg = data.detail || data.error || msg;
+    } catch {
+      // keep default
+    }
+    throw new Error(msg);
+  }
+
+  return (await res.json()) as RemoteExploreTemplate;
+}
+
 export { listExploreTemplates, deleteExploreTemplate, type ExploreTemplateRecord };

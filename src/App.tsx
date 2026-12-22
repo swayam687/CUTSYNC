@@ -7,6 +7,7 @@ import { AnalyzingScreen } from '@/components/AnalyzingScreen';
 import { StudioWorkspace } from '@/components/StudioWorkspace';
 import { ExportModal } from '@/components/ExportModal';
 import { ExploreModal } from '@/components/ExploreModal';
+import { AdminPanel } from '@/components/AdminPanel';
 import {
   analyzeVideoCuts,
   captureFrameThumbnail,
@@ -57,7 +58,17 @@ export default function App() {
   const [exploreOpen, setExploreOpen] = useState(false);
   const [isRebuildingCuts, setIsRebuildingCuts] = useState(false);
   const [isRestoring, setIsRestoring] = useState(true);
+  const [isAdminRoute, setIsAdminRoute] = useState(
+    () => typeof window !== 'undefined' && window.location.hash === '#admin'
+  );
   const autoSaveTimerRef = useRef<number | null>(null);
+
+  // Listen for /#admin hash navigation
+  useEffect(() => {
+    const onHashChange = () => setIsAdminRoute(window.location.hash === '#admin');
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
 
   // Restore latest saved project from IndexedDB on refresh
   useEffect(() => {
@@ -138,6 +149,7 @@ export default function App() {
   // Global keyboard shortcuts (Space, ←/→, S, Ctrl+Z/Y)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if (isAdminRoute) return;
       const target = e.target as HTMLElement | null;
       const isInput =
         target?.tagName === 'INPUT' ||
@@ -185,101 +197,103 @@ export default function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [phase, isPlaying, setIsPlaying, setCurrentTime, selectSlot, handleAddCutAtPlayhead, undo, redo]);
+  }, [isAdminRoute, phase, isPlaying, setIsPlaying, setCurrentTime, selectSlot, handleAddCutAtPlayhead, undo, redo]);
 
   // Full deterministic analysis pipeline + hybrid text detection
   const runAnalysis = useCallback(
     async (opts?: { textMode: TextDetectionMode; geminiApiKey: string }) => {
-    if (!referenceFile || !referenceUrl || !metadata) return;
+      const st = useProjectStore.getState();
+      const activeRefFile = st.referenceFile;
+      const activeRefUrl = st.referenceUrl;
+      const activeMeta = st.metadata;
+      if (!activeRefFile || !activeRefUrl || !activeMeta) return;
 
-    const textMode = opts?.textMode ?? 'off';
-    const geminiApiKey = opts?.geminiApiKey ?? '';
+      const textMode = opts?.textMode ?? 'off';
+      const geminiApiKey = opts?.geminiApiKey ?? '';
 
-    setAnalysisError(null);
-    setPhase('analyzing');
-    setAnalysisProgress(2, 'Starting deterministic signal analysis…');
+      setAnalysisError(null);
+      setPhase('analyzing');
+      setAnalysisProgress(2, 'Starting deterministic signal analysis…');
 
-    try {
-      const beatPromise = metadata.hasAudio
-        ? analyzeAudioBeats(referenceFile, 'reference')
-        : Promise.resolve(emptyBeatAnalysis());
-
-      const cache = await analyzeVideoCuts(
-        referenceUrl,
-        metadata.duration,
-        (pct, status) => setAnalysisProgress(pct, status)
-      );
-      setCutCache(cache);
-
-      setAnalysisProgress(74, 'Detecting beats & BPM via FFT spectral flux…');
-      const beatResult = await beatPromise;
-      setBeats(beatResult);
-
-      const coarseCuts = detectCutTimestampsFromCache(cache, sensitivity);
-      setAnalysisProgress(78, 'Refining cuts to frame accuracy…');
-      const cuts = await refineCutTimestamps(referenceUrl, coarseCuts, metadata.duration);
-      const generatedSlots = await generateSlotThumbnails(
-        referenceUrl,
-        cuts,
-        metadata.duration,
-        metadata.width,
-        metadata.height,
-        beatResult.beats,
-        (pct, status) => setAnalysisProgress(pct, status)
-      );
-
-      setSlots(generatedSlots, true);
-
-      // Hybrid text detection (Vision AI, Local Offline OCR, or Skip)
-      let detectedCaptions: Awaited<ReturnType<typeof detectVideoTextOverlays>> = [];
       try {
-        detectedCaptions = await detectVideoTextOverlays({
-          mode: textMode,
-          geminiApiKey,
-          referenceFile,
-          videoUrl: referenceUrl,
-          duration: metadata.duration,
-          width: metadata.width,
-          height: metadata.height,
-          slots: generatedSlots,
-          beats: beatResult.beats,
-          onProgress: (pct, status) => setAnalysisProgress(pct, status),
-        });
-      } catch (ocrErr) {
-        const msg =
-          ocrErr instanceof Error ? ocrErr.message : 'Text detection skipped.';
-        toast.warning(`Text detection skipped: ${msg}`);
+        const beatPromise = activeMeta.hasAudio
+          ? analyzeAudioBeats(activeRefFile, 'reference')
+          : Promise.resolve(emptyBeatAnalysis());
+
+        const cache = await analyzeVideoCuts(
+          activeRefUrl,
+          activeMeta.duration,
+          (pct, status) => setAnalysisProgress(pct, status)
+        );
+        setCutCache(cache);
+
+        setAnalysisProgress(74, 'Detecting beats & BPM via FFT spectral flux…');
+        const beatResult = await beatPromise;
+        setBeats(beatResult);
+
+        const coarseCuts = detectCutTimestampsFromCache(cache, sensitivity);
+        setAnalysisProgress(78, 'Refining cuts to frame accuracy…');
+        const cuts = await refineCutTimestamps(activeRefUrl, coarseCuts, activeMeta.duration);
+        const generatedSlots = await generateSlotThumbnails(
+          activeRefUrl,
+          cuts,
+          activeMeta.duration,
+          activeMeta.width,
+          activeMeta.height,
+          beatResult.beats,
+          (pct, status) => setAnalysisProgress(pct, status)
+        );
+
+        setSlots(generatedSlots, true);
+
+        let detectedCaptions: Awaited<ReturnType<typeof detectVideoTextOverlays>> = [];
+        try {
+          detectedCaptions = await detectVideoTextOverlays({
+            mode: textMode,
+            geminiApiKey,
+            referenceFile: activeRefFile,
+            videoUrl: activeRefUrl,
+            duration: activeMeta.duration,
+            width: activeMeta.width,
+            height: activeMeta.height,
+            slots: generatedSlots,
+            beats: beatResult.beats,
+            onProgress: (pct, status) => setAnalysisProgress(pct, status),
+          });
+        } catch (ocrErr) {
+          const msg =
+            ocrErr instanceof Error ? ocrErr.message : 'Text detection skipped.';
+          toast.warning(`Text detection skipped: ${msg}`);
+        }
+        setCaptions(detectedCaptions);
+
+        setAnalysisProgress(100, 'Done!');
+        setPhase('studio');
+
+        const bpmText = beatResult.bpm > 0 ? ` • ${beatResult.bpm} BPM` : '';
+        const textText =
+          detectedCaptions.length > 0
+            ? ` • ${detectedCaptions.length} text ${detectedCaptions.length === 1 ? 'overlay' : 'overlays'}`
+            : '';
+        toast.success(`Detected ${cuts.length} cuts${bpmText}${textText}`);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Failed to analyse video.';
+        setAnalysisError(msg);
+        toast.error(msg);
+        setPhase('upload');
       }
-      setCaptions(detectedCaptions);
-
-      setAnalysisProgress(100, 'Done!');
-      setPhase('studio');
-
-      const bpmText = beatResult.bpm > 0 ? ` • ${beatResult.bpm} BPM` : '';
-      const textText =
-        detectedCaptions.length > 0
-          ? ` • ${detectedCaptions.length} text ${detectedCaptions.length === 1 ? 'overlay' : 'overlays'}`
-          : '';
-      toast.success(`Detected ${cuts.length} cuts${bpmText}${textText}`);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to analyse video.';
-      setAnalysisError(msg);
-      toast.error(msg);
-      setPhase('upload');
-    }
-  }, [
-    referenceFile,
-    referenceUrl,
-    metadata,
-    sensitivity,
-    setAnalysisError,
-    setAnalysisProgress,
-    setBeats,
-    setCutCache,
-    setPhase,
-    setSlots,
-    setCaptions,
-  ]);
+    },
+    [
+      sensitivity,
+      setAnalysisError,
+      setAnalysisProgress,
+      setBeats,
+      setCutCache,
+      setPhase,
+      setSlots,
+      setCaptions,
+    ]
+  );
 
   // Instant re-thresholding when changing sensitivity in Studio
   const handleSensitivityChange = useCallback(
@@ -308,6 +322,20 @@ export default function App() {
     },
     [sensitivity, cutCache, referenceUrl, metadata, beats.beats, setSensitivity, setSlots]
   );
+
+  if (isAdminRoute) {
+    return (
+      <>
+        <AdminPanel
+          onBack={() => {
+            window.location.hash = '';
+            setIsAdminRoute(false);
+          }}
+        />
+        <Toaster theme="dark" position="bottom-right" richColors />
+      </>
+    );
+  }
 
   return (
     <div

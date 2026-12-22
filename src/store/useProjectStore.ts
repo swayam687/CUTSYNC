@@ -25,6 +25,7 @@ interface HistorySnapshot {
 interface ProjectStore {
   projectId: string;
   projectName: string;
+  activeRemoteTemplateId: number | null;
   phase: AppPhase;
 
   // Reference video
@@ -148,6 +149,7 @@ function revokeSlotThumbnails(slots: TimelineSlot[]) {
 export const useProjectStore = create<ProjectStore>((set, get) => ({
   projectId: createId('proj'),
   projectName: 'Untitled Reel',
+  activeRemoteTemplateId: null,
   phase: 'upload',
 
   referenceFile: null,
@@ -202,6 +204,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     set({
       projectId: createId('proj'),
       projectName: baseName,
+      activeRemoteTemplateId: null,
       phase: 'upload',
       referenceFile: file,
       referenceUrl: url,
@@ -236,6 +239,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     set({
       projectId: createId('proj'),
       projectName: 'Untitled Reel',
+      activeRemoteTemplateId: null,
       phase: 'upload',
       referenceFile: null,
       referenceUrl: null,
@@ -834,9 +838,15 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       hasAudio: template.blueprint.beats.source !== 'none',
     };
 
+    const remoteMatch = template.id.startsWith('remote_')
+      ? Number(template.id.replace('remote_', ''))
+      : NaN;
+    const activeRemoteTemplateId = Number.isFinite(remoteMatch) ? remoteMatch : null;
+
     set({
       projectId: createId('proj'),
       projectName: `${template.title} (Remix)`,
+      activeRemoteTemplateId,
       phase: 'studio', // Jump straight into Editor — NO loading/analysis screen!
       referenceFile: file,
       referenceUrl: url,
