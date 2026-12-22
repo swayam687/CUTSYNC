@@ -8,6 +8,7 @@ import {
   ZoomIn,
   ZoomOut,
   RotateCcw,
+  Type,
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { WaveformTrack } from '@/components/WaveformTrack';
@@ -32,12 +33,16 @@ function getTickStep(duration: number, zoom: number): number {
   return 10;
 }
 
-export function Timeline() {
+export function Timeline({ onCaptionSelect }: { onCaptionSelect?: () => void } = {}) {
   const {
     metadata,
     referenceUrl,
     customAudioUrl,
     slots,
+    captions,
+    selectedCaptionId,
+    selectCaption,
+    updateCaption,
     beats,
     selectedSlotId,
     selectSlot,
@@ -51,8 +56,65 @@ export function Timeline() {
   const trackAreaRef = useRef<HTMLDivElement>(null);
   const [zoom, setZoom] = useState(1);
   const [draggingBoundary, setDraggingBoundary] = useState<number | null>(null);
+  const [snapToBeat, setSnapToBeat] = useState(true);
 
   const duration = Math.max(0.1, metadata?.duration ?? 0.1);
+
+  const snapTime = (t: number): number => {
+    if (!snapToBeat || beats.beats.length === 0) return t;
+    const nearest = beats.beats.find((b) => Math.abs(b - t) <= 0.1);
+    return nearest !== undefined ? nearest : t;
+  };
+
+  const startCaptionDrag = (
+    e: React.PointerEvent,
+    captionId: string,
+    mode: 'move' | 'start' | 'end'
+  ) => {
+    e.stopPropagation();
+    e.preventDefault();
+    const cap = useProjectStore.getState().captions.find((c) => c.id === captionId);
+    if (!cap) return;
+
+    setIsPlaying(false);
+    selectCaption(captionId);
+    onCaptionSelect?.();
+    snapshotHistory();
+
+    const originX = e.clientX;
+    const originStart = cap.startTime;
+    const originEnd = cap.endTime;
+    const capLen = originEnd - originStart;
+
+    const onMove = (ev: PointerEvent) => {
+      const el = trackAreaRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      const dt = ((ev.clientX - originX) / rect.width) * duration;
+
+      if (mode === 'move') {
+        const rawStart = Math.max(0, Math.min(duration - capLen, originStart + dt));
+        const snapped = snapTime(rawStart);
+        updateCaption(
+          captionId,
+          { startTime: snapped, endTime: Math.min(duration, snapped + capLen) },
+          false
+        );
+      } else if (mode === 'start') {
+        const rawStart = Math.max(0, Math.min(originEnd - 0.2, originStart + dt));
+        updateCaption(captionId, { startTime: snapTime(rawStart) }, false);
+      } else {
+        const rawEnd = Math.max(originStart + 0.2, Math.min(duration, originEnd + dt));
+        updateCaption(captionId, { endTime: snapTime(rawEnd) }, false);
+      }
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
 
   const clientXToTime = (clientX: number): number => {
     const el = trackAreaRef.current;
@@ -137,6 +199,19 @@ export function Timeline() {
         </div>
 
         <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setSnapToBeat((v) => !v)}
+            className={cn(
+              'rounded border px-2 py-0.5 text-[10px] font-medium transition-colors',
+              snapToBeat
+                ? 'border-accent/50 bg-accent-soft text-[#C4B5FD]'
+                : 'border-white/10 bg-[#0F0F14] text-text-muted hover:text-text-primary'
+            )}
+            title="Toggle snap-to-beat while dragging captions"
+          >
+            Snap
+          </button>
           <span className="mr-1 font-mono text-[11px] text-text-muted">
             {formatDurationShort(duration)}
           </span>
@@ -184,6 +259,7 @@ export function Timeline() {
           <div className="flex h-6 items-center px-3 font-mono text-[10px] text-text-muted">
             Time
           </div>
+          <TrackLabel icon={<Type className="h-3 w-3" />} label="Text" heightClass="h-8" />
           <TrackLabel icon={<Film className="h-3 w-3" />} label="Video Track" heightClass="h-12" />
           <TrackLabel icon={<Layers className="h-3 w-3" />} label="Slot Source" heightClass="h-9" />
           <TrackLabel icon={<Music2 className="h-3 w-3" />} label="Audio" heightClass="h-10" />
@@ -215,6 +291,47 @@ export function Timeline() {
                   </div>
                 );
               })}
+            </div>
+
+            {/* Track 0.5: Text / Captions Track (drag body + resize start/end handles) */}
+            <div className="relative h-8 w-full bg-[#0E0E13]">
+              {captions.map((cap) => {
+                const left = (cap.startTime / duration) * 100;
+                const width = Math.max(1.8, ((cap.endTime - cap.startTime) / duration) * 100);
+                const isSelected = cap.id === selectedCaptionId;
+                return (
+                  <div
+                    key={cap.id}
+                    data-slot-btn="true"
+                    onPointerDown={(e) => startCaptionDrag(e, cap.id, 'move')}
+                    style={{ left: `${left}%`, width: `${width}%` }}
+                    title={`${cap.text} (${cap.startTime.toFixed(2)}s – ${cap.endTime.toFixed(2)}s)`}
+                    className={cn(
+                      'group absolute inset-y-1 flex cursor-grab items-center overflow-hidden rounded border px-2 text-[10px] font-medium active:cursor-grabbing',
+                      isSelected
+                        ? 'z-20 border-[#C4B5FD] bg-accent/85 text-white ring-1 ring-[#C4B5FD]/50'
+                        : 'z-10 border-accent/60 bg-accent/30 text-[#DDD6FE] hover:bg-accent/45'
+                    )}
+                  >
+                    {/* Left resize handle */}
+                    <div
+                      onPointerDown={(e) => startCaptionDrag(e, cap.id, 'start')}
+                      className="absolute inset-y-0 left-0 w-2 cursor-ew-resize bg-white/15 opacity-0 transition-opacity hover:bg-white/40 group-hover:opacity-100"
+                    />
+                    <span className="truncate">{cap.text || 'Caption'}</span>
+                    {/* Right resize handle */}
+                    <div
+                      onPointerDown={(e) => startCaptionDrag(e, cap.id, 'end')}
+                      className="absolute inset-y-0 right-0 w-2 cursor-ew-resize bg-white/15 opacity-0 transition-opacity hover:bg-white/40 group-hover:opacity-100"
+                    />
+                  </div>
+                );
+              })}
+              {captions.length === 0 && (
+                <span className="pointer-events-none flex h-full items-center px-2 text-[10px] text-text-muted">
+                  Click &quot;Add Text&quot; to place captions here
+                </span>
+              )}
             </div>
 
             {/* Track 1: Video Track (Reference Segments + Draggable Cut Boundaries) */}

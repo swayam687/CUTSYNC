@@ -13,6 +13,7 @@ import {
   X,
   AlertTriangle,
   Scissors,
+  Type,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -21,7 +22,7 @@ import { cn, formatTime } from '@/lib/utils';
 import { useProjectStore } from '@/store/useProjectStore';
 import type { TimelineSlot } from '@/types/project';
 
-export function MobileSlotList() {
+export function MobileSlotList({ onOpenTextTab }: { onOpenTextTab?: () => void }) {
   const {
     slots,
     selectedSlotId,
@@ -29,6 +30,8 @@ export function MobileSlotList() {
     replaceSlotWithAsset,
     keepOriginalSlot,
     updateSlotTransform,
+    addCaption,
+    selectCaption,
     setCurrentTime,
     setIsPlaying,
   } = useProjectStore();
@@ -104,6 +107,23 @@ export function MobileSlotList() {
           }}
           onReplace={() => openPickerForSlot(slot.id)}
           onKeepOriginal={() => handleKeepOriginal(slot)}
+          onAddText={() => {
+            setIsPlaying(false);
+            selectSlot(slot.id);
+            setCurrentTime(slot.startTime);
+            const id = addCaption({
+              text: 'your caption here',
+              startTime: slot.startTime,
+              endTime: slot.endTime,
+              fontPreset: 'handwritten',
+              bgStyle: 'shadow',
+              rotation: -2,
+              animation: 'word-reveal',
+            });
+            selectCaption(id);
+            onOpenTextTab?.();
+            toast.success(`Caption added to Slot #${slot.index + 1}`);
+          }}
         />
       ))}
 
@@ -142,6 +162,7 @@ function MobileSlotCard({
   onOpenDrawer,
   onReplace,
   onKeepOriginal,
+  onAddText,
 }: {
   slot: TimelineSlot;
   isSelected: boolean;
@@ -149,6 +170,7 @@ function MobileSlotCard({
   onOpenDrawer: () => void;
   onReplace: () => void;
   onKeepOriginal: () => void;
+  onAddText: () => void;
 }) {
   const longPressTimerRef = useRef<number | null>(null);
   const startPointRef = useRef<{ x: number; y: number } | null>(null);
@@ -269,10 +291,10 @@ function MobileSlotCard({
       </div>
 
       {/* Touch-friendly actions */}
-      <div className="grid grid-cols-3 gap-2">
+      <div className="grid grid-cols-4 gap-1.5">
         <Button
           size="sm"
-          className="h-9 px-2 text-xs font-semibold"
+          className="h-9 px-1.5 text-[11px] font-semibold"
           onClick={(e) => {
             e.stopPropagation();
             onReplace();
@@ -285,26 +307,38 @@ function MobileSlotCard({
           variant="secondary"
           size="sm"
           disabled={!isReplaced}
-          className="h-9 px-2 text-xs"
+          className="h-9 px-1.5 text-[11px]"
           onClick={(e) => {
             e.stopPropagation();
             onKeepOriginal();
           }}
         >
           <RotateCcw className="h-3.5 w-3.5" />
-          Original
+          Orig
         </Button>
         <Button
           variant="outline"
           size="sm"
-          className="h-9 px-2 text-xs"
+          className="h-9 px-1.5 text-[11px]"
           onClick={(e) => {
             e.stopPropagation();
             onOpenDrawer();
           }}
         >
           <Crop className="h-3.5 w-3.5" />
-          {isLonger ? 'Trim / Crop' : 'Crop'}
+          Crop
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          className="h-9 px-1.5 text-[11px]"
+          onClick={(e) => {
+            e.stopPropagation();
+            onAddText();
+          }}
+        >
+          <Type className="h-3.5 w-3.5" />
+          Text
         </Button>
       </div>
     </div>

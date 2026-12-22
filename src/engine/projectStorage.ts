@@ -6,6 +6,7 @@ import {
 } from '@/lib/storage';
 import type {
   BeatAnalysis,
+  CaptionItem,
   CutSensitivity,
   SavedProjectRecord,
   TimelineSlot,
@@ -22,6 +23,7 @@ export interface SaveProjectPayload {
   metadata: VideoMetadata;
   sensitivity: CutSensitivity;
   slots: TimelineSlot[];
+  captions: CaptionItem[];
   beats: BeatAnalysis;
 }
 
@@ -35,6 +37,7 @@ export interface RestoredProjectState {
   metadata: VideoMetadata;
   sensitivity: CutSensitivity;
   slots: TimelineSlot[];
+  captions: CaptionItem[];
   beats: BeatAnalysis;
   updatedAt: number;
 }
@@ -112,6 +115,7 @@ export async function saveProjectToIndexedDB(
     sensitivity: payload.sensitivity,
     customAudioBlobKey,
     slots: persistedSlots,
+    captions: payload.captions,
     beats: payload.beats,
   });
 
@@ -198,6 +202,7 @@ export async function restoreLatestProjectFromIndexedDB(): Promise<RestoredProje
       metadata: record.metadata,
       sensitivity: record.sensitivity,
       slots,
+      captions: record.captions ?? [],
       beats: record.beats,
       updatedAt: record.updatedAt,
     };

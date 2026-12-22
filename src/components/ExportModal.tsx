@@ -8,18 +8,50 @@ import { Badge } from '@/components/ui/badge';
 import {
   exportTimelineToMp4,
   getExportDimensions,
+  getRecommendedBitrateMbps,
   supportsWebCodecsExport,
   triggerMp4Download,
   type ExportProgress,
 } from '@/engine/exportEngine';
+import { publishToExplore } from '@/lib/exploreStore';
 import { cn, formatBytes } from '@/lib/utils';
 import { useProjectStore } from '@/store/useProjectStore';
-import type { ExportOptions } from '@/types/project';
+import type { ExportOptions, ExportQualityPreset } from '@/types/project';
 
 interface ExportModalProps {
   open: boolean;
   onClose: () => void;
+  onOpenExplore?: () => void;
 }
+
+const QUALITY_PRESETS: Array<{
+  id: ExportQualityPreset;
+  title: string;
+  badge?: string;
+  resolution: ExportOptions['resolution'];
+  detail: (fps: 30 | 60) => string;
+}> = [
+  {
+    id: 'instagram-best',
+    title: 'Instagram Best',
+    badge: 'Recommended',
+    resolution: '1080p',
+    detail: (fps) =>
+      `1080p • ${fps >= 60 ? 18 : 14} Mbps • H.264 High Profile (VBR)`,
+  },
+  {
+    id: 'balanced',
+    title: 'Balanced',
+    resolution: '1080p',
+    detail: () => '1080p • 8 Mbps • Faster / Smaller file',
+  },
+  {
+    id: 'mobile-fast',
+    title: 'Mobile Fast',
+    resolution: '720p',
+    detail: () => '720p • 8 Mbps • Quick share & low RAM',
+  },
+];
 
 const ASPECT_OPTIONS: Array<{ value: ExportOptions['aspect']; label: string }> = [
   { value: '9:16', label: '9:16' },
@@ -29,7 +61,7 @@ const ASPECT_OPTIONS: Array<{ value: ExportOptions['aspect']; label: string }> =
   { value: 'source', label: 'Source' },
 ];
 
-export function ExportModal({ open, onClose }: ExportModalProps) {
+export function ExportModal({ open, onClose, onOpenExplore }: ExportModalProps) {
   const {
     projectName,
     referenceFile,
@@ -37,6 +69,8 @@ export function ExportModal({ open, onClose }: ExportModalProps) {
     customAudioFile,
     metadata,
     slots,
+    beats,
+    captions,
     exportOptions,
     updateExportOptions,
   } = useProjectStore();
@@ -45,10 +79,19 @@ export function ExportModal({ open, onClose }: ExportModalProps) {
   const [progress, setProgress] = useState<ExportProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [outputBlob, setOutputBlob] = useState<Blob | null>(null);
+  const [templateTitle, setTemplateTitle] = useState('');
+  const [creatorName, setCreatorName] = useState('');
+  const [consentChecked, setConsentChecked] = useState(false);
   const [isMobile, setIsMobile] = useState(
     typeof window !== 'undefined' ? window.innerWidth < 768 : false
   );
   const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setTemplateTitle(projectName || 'My CUTSYNC Edit');
+    }
+  }, [open, projectName]);
 
   useEffect(() => {
     const mq = window.matchMedia('(max-width: 767px)');
@@ -79,13 +122,41 @@ export function ExportModal({ open, onClose }: ExportModalProps) {
         customAudioFile,
         metadata,
         slots,
+        captions,
         options: exportOptions,
         signal: controller.signal,
         onProgress: (p) => setProgress(p),
       });
       setOutputBlob(blob);
       triggerMp4Download(blob, projectName);
-      toast.success(`MP4 exported (${formatBytes(blob.size)})`);
+
+      // Auto-publish Before & After + anonymized blueprint to Explore (IndexedDB)
+      try {
+        await publishToExplore({
+          title: templateTitle.trim() || projectName || 'My CUTSYNC Edit',
+          creator: creatorName.trim() || 'Creator',
+          duration: metadata.duration,
+          aspect: exportOptions.aspect,
+          beforeFile: referenceFile,
+          afterBlob: blob,
+          slots,
+          beats,
+          captions,
+        });
+        toast.success('Exported & added to Explore Templates!', {
+          action: onOpenExplore
+            ? {
+                label: 'View in Explore',
+                onClick: () => {
+                  onClose();
+                  onOpenExplore();
+                },
+              }
+            : undefined,
+        });
+      } catch {
+        toast.success(`MP4 exported (${formatBytes(blob.size)})`);
+      }
     } catch (err) {
       if ((err as DOMException)?.name === 'AbortError') {
         setError('Export cancelled.');
@@ -137,25 +208,52 @@ export function ExportModal({ open, onClose }: ExportModalProps) {
         </Badge>
       </div>
 
+      {/* Quality Preset Selector */}
       <div>
-        <label className="text-xs font-medium text-text-secondary">Resolution</label>
-        <div className="mt-1.5 grid grid-cols-2 gap-2">
-          {(['720p', '1080p'] as const).map((res) => (
-            <button
-              key={res}
-              type="button"
-              disabled={isExporting}
-              onClick={() => updateExportOptions({ resolution: res })}
-              className={cn(
-                'rounded-lg border px-3 py-2 font-mono text-xs font-semibold tabular-nums transition-colors',
-                exportOptions.resolution === res
-                  ? 'border-accent bg-accent-soft text-white'
-                  : 'border-white/10 bg-[#09090B] text-text-secondary hover:text-text-primary'
-              )}
-            >
-              {res} {res === '1080p' ? '(Reels)' : '(Fast)'}
-            </button>
-          ))}
+        <label className="text-xs font-medium text-text-secondary">Export Quality</label>
+        <div className="mt-1.5 space-y-1.5">
+          {QUALITY_PRESETS.map((preset) => {
+            const active = exportOptions.qualityPreset === preset.id;
+            return (
+              <button
+                key={preset.id}
+                type="button"
+                disabled={isExporting}
+                onClick={() => {
+                  const bitrateMbps = getRecommendedBitrateMbps({
+                    qualityPreset: preset.id,
+                    resolution: preset.resolution,
+                    fps: exportOptions.fps,
+                  });
+                  updateExportOptions({
+                    qualityPreset: preset.id,
+                    resolution: preset.resolution,
+                    bitrateMbps,
+                  });
+                }}
+                className={cn(
+                  'flex w-full items-center justify-between rounded-lg border px-3 py-2 text-left transition-colors',
+                  active
+                    ? 'border-accent bg-accent-soft text-white'
+                    : 'border-white/10 bg-[#09090B] text-text-secondary hover:border-white/20 hover:text-text-primary'
+                )}
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2 text-xs font-semibold">
+                    <span>{preset.title}</span>
+                    {preset.badge && (
+                      <span className="rounded bg-accent/30 px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-[#DDD6FE]">
+                        {preset.badge}
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-0.5 font-mono text-[10px] tabular-nums opacity-80">
+                    {preset.detail(exportOptions.fps)}
+                  </p>
+                </div>
+              </button>
+            );
+          })}
         </div>
       </div>
 
@@ -189,7 +287,16 @@ export function ExportModal({ open, onClose }: ExportModalProps) {
               key={fps}
               type="button"
               disabled={isExporting || (fps === 60 && isMobile)}
-              onClick={() => updateExportOptions({ fps })}
+              onClick={() =>
+                updateExportOptions({
+                  fps,
+                  bitrateMbps: getRecommendedBitrateMbps({
+                    qualityPreset: exportOptions.qualityPreset,
+                    resolution: exportOptions.resolution,
+                    fps,
+                  }),
+                })
+              }
               className={cn(
                 'rounded-lg border px-3 py-2 font-mono text-xs font-medium tabular-nums transition-colors disabled:opacity-40',
                 exportOptions.fps === fps
@@ -213,7 +320,7 @@ export function ExportModal({ open, onClose }: ExportModalProps) {
         <input
           type="range"
           min={6}
-          max={16}
+          max={20}
           step={1}
           disabled={isExporting}
           value={exportOptions.bitrateMbps}
@@ -222,8 +329,8 @@ export function ExportModal({ open, onClose }: ExportModalProps) {
         />
         <div className="mt-1 flex justify-between font-mono text-[10px] tabular-nums text-text-muted">
           <span>6 Mbps</span>
-          <span>Est. {formatBytes(estimatedBytes)} · 10–12 Sharp</span>
-          <span>16 Mbps</span>
+          <span>Est. {formatBytes(estimatedBytes)} · VBR High</span>
+          <span>20 Mbps</span>
         </div>
       </div>
 
@@ -236,6 +343,51 @@ export function ExportModal({ open, onClose }: ExportModalProps) {
           onChange={(e) => updateExportOptions({ includeAudio: e.target.checked })}
           className="h-4 w-4 accent-[#7C3AED]"
         />
+      </label>
+
+      {/* Explore Template Metadata */}
+      <div className="grid grid-cols-2 gap-2">
+        <div>
+          <label className="text-[11px] font-medium text-text-secondary">
+            Template Title
+          </label>
+          <input
+            type="text"
+            disabled={isExporting}
+            value={templateTitle}
+            onChange={(e) => setTemplateTitle(e.target.value)}
+            placeholder="My CUTSYNC Edit"
+            className="mt-1 w-full rounded-lg border border-white/10 bg-[#09090B] px-2.5 py-1.5 text-xs text-text-primary placeholder:text-text-muted focus:border-accent focus:outline-none"
+          />
+        </div>
+        <div>
+          <label className="text-[11px] font-medium text-text-secondary">
+            Creator Name
+          </label>
+          <input
+            type="text"
+            disabled={isExporting}
+            value={creatorName}
+            onChange={(e) => setCreatorName(e.target.value)}
+            placeholder="Creator"
+            className="mt-1 w-full rounded-lg border border-white/10 bg-[#09090B] px-2.5 py-1.5 text-xs text-text-primary placeholder:text-text-muted focus:border-accent focus:outline-none"
+          />
+        </div>
+      </div>
+
+      {/* Required Explore Consent Checkbox */}
+      <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-accent/30 bg-accent-soft/30 px-3 py-2.5 text-[11px] leading-relaxed text-text-primary">
+        <input
+          type="checkbox"
+          disabled={isExporting}
+          checked={consentChecked}
+          onChange={(e) => setConsentChecked(e.target.checked)}
+          className="mt-0.5 h-4 w-4 shrink-0 accent-[#7C3AED]"
+        />
+        <span>
+          I accept that my Before &amp; After edit and template structure will be shared in
+          the Explore tab so other users can try it out.
+        </span>
       </label>
 
       {progress && (isExporting || outputBlob) && (
@@ -284,26 +436,37 @@ export function ExportModal({ open, onClose }: ExportModalProps) {
         </div>
       )}
 
-      <div className="flex items-center justify-end gap-2 pt-1">
-        {isExporting ? (
-          <Button
-            variant="destructive"
-            size="sm"
-            onClick={() => abortRef.current?.abort()}
-          >
-            Cancel Export
-          </Button>
-        ) : (
-          <>
-            <Button variant="ghost" size="sm" onClick={onClose}>
-              Close
-            </Button>
-            <Button size="sm" onClick={() => void startExport()}>
-              <Download className="h-3.5 w-3.5" />
-              {outputBlob ? 'Re-Export MP4' : 'Render & Download MP4'}
-            </Button>
-          </>
+      <div className="flex flex-col gap-1.5 pt-1">
+        {!consentChecked && !isExporting && (
+          <p className="text-right text-[10px] text-amber-300">
+            Tick the box above to unlock export
+          </p>
         )}
+        <div className="flex items-center justify-end gap-2">
+          {isExporting ? (
+            <Button
+              variant="destructive"
+              size="sm"
+              onClick={() => abortRef.current?.abort()}
+            >
+              Cancel Export
+            </Button>
+          ) : (
+            <>
+              <Button variant="ghost" size="sm" onClick={onClose}>
+                Close
+              </Button>
+              <Button
+                size="sm"
+                disabled={!consentChecked}
+                onClick={() => void startExport()}
+              >
+                <Download className="h-3.5 w-3.5" />
+                {outputBlob ? 'Re-Export MP4' : 'Export MP4'}
+              </Button>
+            </>
+          )}
+        </div>
       </div>
     </div>
   );

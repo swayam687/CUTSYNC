@@ -21,6 +21,9 @@ export function LivePreview() {
     customAudioUrl,
     metadata,
     slots,
+    captions,
+    updateCaption,
+    snapshotHistory,
     currentTime,
     isPlaying,
     isMuted,
@@ -39,6 +42,52 @@ export function LivePreview() {
 
   const [volume, setVolume] = useState(1);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [showSafeZone, setShowSafeZone] = useState(false);
+  const didDragCaptionRef = useRef(false);
+
+  // Direct drag positioning for the selected caption on the preview canvas
+  const handleCanvasPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    didDragCaptionRef.current = false;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const state = useProjectStore.getState();
+    const activeCap = state.captions.find(
+      (c) =>
+        c.id === state.selectedCaptionId &&
+        state.currentTime >= c.startTime &&
+        state.currentTime <= c.endTime
+    );
+    if (!activeCap) return;
+
+    const rect = canvas.getBoundingClientRect();
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const originCapX = activeCap.x;
+    const originCapY = activeCap.y;
+    let moved = false;
+
+    const onMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+      if (!moved && Math.hypot(dx, dy) < 6) return;
+      if (!moved) {
+        moved = true;
+        didDragCaptionRef.current = true;
+        snapshotHistory();
+      }
+      const nextX = Math.max(0.08, Math.min(0.92, originCapX + dx / rect.width));
+      const nextY = Math.max(0.08, Math.min(0.92, originCapY + dy / rect.height));
+      updateCaption(activeCap.id, { x: nextX, y: nextY }, false);
+    };
+
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
 
   const duration = metadata?.duration ?? 0;
 
@@ -92,6 +141,11 @@ export function LivePreview() {
   useEffect(() => {
     rendererRef.current?.syncSlots(slots);
   }, [slots]);
+
+  // Sync captions (live text/font/animation updates)
+  useEffect(() => {
+    rendererRef.current?.syncCaptions(captions);
+  }, [captions]);
 
   // Sync Play / Pause
   useEffect(() => {
@@ -182,8 +236,15 @@ export function LivePreview() {
           ref={canvasRef}
           width={canvasW}
           height={canvasH}
-          onClick={() => setIsPlaying(!isPlaying)}
-          className="max-h-full max-w-full cursor-pointer rounded-md object-contain shadow-2xl"
+          onPointerDown={handleCanvasPointerDown}
+          onClick={() => {
+            if (didDragCaptionRef.current) {
+              didDragCaptionRef.current = false;
+              return;
+            }
+            setIsPlaying(!isPlaying);
+          }}
+          className="max-h-full max-w-full cursor-pointer touch-none rounded-md object-contain shadow-2xl"
         />
 
         {activeSlot && (
@@ -204,10 +265,46 @@ export function LivePreview() {
           </div>
         )}
 
-        <div className="pointer-events-none absolute bottom-3 right-3 rounded bg-black/70 px-2 py-0.5 font-mono text-[10px] text-text-secondary">
-          {exportOptions.aspect === '9:16'
-            ? '1080×1920'
-            : `${metadata?.width ?? 0}×${metadata?.height ?? 0}`}
+        {/* Instagram Reels Safe-Zone Guide (preview-only, never exported) */}
+        {showSafeZone && (
+          <div className="pointer-events-none absolute inset-4 flex flex-col justify-between rounded-lg border border-dashed border-[#A78BFA]/70">
+            <div className="h-[11%] border-b border-dashed border-amber-400/50 bg-amber-400/5 px-2 py-1 text-[9px] font-mono uppercase text-amber-300/80">
+              Top UI Zone
+            </div>
+            <div className="flex flex-1 items-end justify-end p-2">
+              <div className="flex h-[58%] w-9 flex-col items-center justify-end gap-2 rounded border border-dashed border-white/25 bg-black/25 p-1 text-[8px] font-mono text-white/60">
+                <span>♡</span>
+                <span>○</span>
+                <span>↗</span>
+              </div>
+            </div>
+            <div className="h-[20%] border-t border-dashed border-amber-400/50 bg-amber-400/5 px-2 py-1 text-[9px] font-mono uppercase text-amber-300/80">
+              Reels Caption / Username Zone
+            </div>
+          </div>
+        )}
+
+        <div className="pointer-events-none absolute bottom-3 right-3 flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setShowSafeZone((v) => !v);
+            }}
+            className={`pointer-events-auto rounded px-2 py-0.5 font-mono text-[10px] transition-colors ${
+              showSafeZone
+                ? 'bg-accent text-white'
+                : 'bg-black/70 text-text-secondary hover:text-white'
+            }`}
+            title="Toggle Instagram Safe-Zone guide (preview only)"
+          >
+            Safe Zone
+          </button>
+          <span className="rounded bg-black/70 px-2 py-0.5 font-mono text-[10px] text-text-secondary">
+            {exportOptions.aspect === '9:16'
+              ? '1080×1920'
+              : `${metadata?.width ?? 0}×${metadata?.height ?? 0}`}
+          </span>
         </div>
       </div>
 

@@ -1,11 +1,12 @@
 import { useState, useMemo } from 'react';
 import { Group, Panel, Separator, type Layout } from 'react-resizable-panels';
-import { SlidersHorizontal, Layers, Library, Scissors, Trash2 } from 'lucide-react';
+import { SlidersHorizontal, Layers, Library, Scissors, Trash2, Type } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { LivePreview } from '@/components/LivePreview';
 import { Timeline } from '@/components/Timeline';
 import { SlotInspector } from '@/components/SlotInspector';
+import { CaptionsPanel } from '@/components/CaptionsPanel';
 import { MediaLibraryPanel } from '@/components/MediaLibraryPanel';
 import { MobileSlotList } from '@/components/MobileSlotList';
 import { cn, formatTime } from '@/lib/utils';
@@ -44,10 +45,40 @@ export function StudioWorkspace({
   onAddCutAtPlayhead,
   isRebuildingCuts,
 }: StudioWorkspaceProps) {
-  const { sensitivity, slots, beats, currentTime, selectedSlotId, mergeSlotWithPrevious } =
-    useProjectStore();
+  const {
+    sensitivity,
+    slots,
+    captions,
+    beats,
+    currentTime,
+    selectedSlotId,
+    mergeSlotWithPrevious,
+    addCaption,
+    selectCaption,
+    setIsPlaying,
+  } = useProjectStore();
   const [showMobileTimeline, setShowMobileTimeline] = useState(false);
-  const [mobileTab, setMobileTab] = useState<'slots' | 'library'>('slots');
+  const [mobileTab, setMobileTab] = useState<'slots' | 'text' | 'library'>('slots');
+  const [desktopRightTab, setDesktopRightTab] = useState<'slot' | 'text'>('slot');
+
+  const handleToolbarAddText = () => {
+    setIsPlaying(false);
+    const selSlot = slots.find((s) => s.id === selectedSlotId);
+    const start = selSlot ? selSlot.startTime : currentTime;
+    const end = selSlot ? selSlot.endTime : currentTime + 2.5;
+    const id = addCaption({
+      text: 'your caption here',
+      startTime: start,
+      endTime: end,
+      fontPreset: 'handwritten',
+      bgStyle: 'shadow',
+      rotation: -2,
+      animation: 'word-reveal',
+    });
+    selectCaption(id);
+    setDesktopRightTab('text');
+    setMobileTab('text');
+  };
 
   const initialVertLayout = useMemo(() => readStoredLayout(VERT_STORAGE_KEY), []);
   const initialHorzLayout = useMemo(() => readStoredLayout(HORZ_STORAGE_KEY), []);
@@ -98,6 +129,17 @@ export function StudioWorkspace({
               @ {formatTime(currentTime)}
             </span>
             <span className="kbd-cap hidden lg:inline-flex">S</span>
+          </Button>
+
+          <Button
+            size="sm"
+            variant="secondary"
+            onClick={handleToolbarAddText}
+            title="Add caption matched to selected slot or playhead"
+            className="h-7 px-2.5 text-[11px]"
+          >
+            <Type className="h-3 w-3 text-[#C4B5FD]" />
+            <span>Add Text</span>
           </Button>
 
           {canMergeSelected && (
@@ -191,9 +233,38 @@ export function StudioWorkspace({
                 defaultSize="24%"
                 minSize="16%"
                 maxSize="38%"
-                className="min-h-0 overflow-y-auto pl-1"
+                className="flex min-h-0 flex-col gap-2 overflow-y-auto pl-1"
               >
-                <SlotInspector />
+                <div className="grid grid-cols-2 gap-1 rounded-lg border border-white/10 bg-panel p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setDesktopRightTab('slot')}
+                    className={cn(
+                      'flex items-center justify-center gap-1.5 rounded-md py-1.5 text-[11px] font-medium transition-colors',
+                      desktopRightTab === 'slot'
+                        ? 'bg-accent text-white'
+                        : 'text-text-secondary hover:text-text-primary'
+                    )}
+                  >
+                    <Layers className="h-3 w-3" />
+                    Slot
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDesktopRightTab('text')}
+                    className={cn(
+                      'flex items-center justify-center gap-1.5 rounded-md py-1.5 text-[11px] font-medium transition-colors',
+                      desktopRightTab === 'text'
+                        ? 'bg-accent text-white'
+                        : 'text-text-secondary hover:text-text-primary'
+                    )}
+                  >
+                    <Type className="h-3 w-3" />
+                    Text {captions.length > 0 ? `(${captions.length})` : ''}
+                  </button>
+                </div>
+
+                {desktopRightTab === 'slot' ? <SlotInspector /> : <CaptionsPanel />}
               </Panel>
             </Group>
           </Panel>
@@ -208,7 +279,7 @@ export function StudioWorkspace({
             maxSize="60%"
             className="flex min-h-0 flex-col overflow-y-auto"
           >
-            <Timeline />
+            <Timeline onCaptionSelect={() => setDesktopRightTab('text')} />
           </Panel>
         </Group>
       </div>
@@ -227,20 +298,33 @@ export function StudioWorkspace({
               type="button"
               onClick={() => setMobileTab('slots')}
               className={cn(
-                'flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors',
+                'flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors',
                 mobileTab === 'slots'
                   ? 'bg-accent text-white'
                   : 'text-text-secondary'
               )}
             >
               <Layers className="h-3.5 w-3.5" />
-              Cut Slots
+              Slots
+            </button>
+            <button
+              type="button"
+              onClick={() => setMobileTab('text')}
+              className={cn(
+                'flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors',
+                mobileTab === 'text'
+                  ? 'bg-accent text-white'
+                  : 'text-text-secondary'
+              )}
+            >
+              <Type className="h-3.5 w-3.5" />
+              Text
             </button>
             <button
               type="button"
               onClick={() => setMobileTab('library')}
               className={cn(
-                'flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors',
+                'flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors',
                 mobileTab === 'library'
                   ? 'bg-accent text-white'
                   : 'text-text-secondary'
@@ -261,10 +345,16 @@ export function StudioWorkspace({
           </Button>
         </div>
 
-        {showMobileTimeline && <Timeline />}
+        {showMobileTimeline && <Timeline onCaptionSelect={() => setMobileTab('text')} />}
 
         <div className="min-h-0 flex-1 overflow-y-auto pb-4">
-          {mobileTab === 'slots' ? <MobileSlotList /> : <MediaLibraryPanel />}
+          {mobileTab === 'slots' ? (
+            <MobileSlotList onOpenTextTab={() => setMobileTab('text')} />
+          ) : mobileTab === 'text' ? (
+            <CaptionsPanel />
+          ) : (
+            <MediaLibraryPanel />
+          )}
         </div>
       </div>
     </main>

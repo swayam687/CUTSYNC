@@ -8,15 +8,17 @@ import {
   Check,
   Scissors,
   RotateCcw,
+  Compass,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useProjectStore } from '@/store/useProjectStore';
 
 interface TopBarProps {
   onOpenExport: () => void;
+  onOpenExplore: () => void;
 }
 
-export function TopBar({ onOpenExport }: TopBarProps) {
+export function TopBar({ onOpenExport, onOpenExplore }: TopBarProps) {
   const {
     projectName,
     setProjectName,
@@ -135,6 +137,17 @@ export function TopBar({ onOpenExport }: TopBarProps) {
             </Button>
           </>
         )}
+
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={onOpenExplore}
+          className="h-8 px-2.5 text-text-secondary hover:text-text-primary"
+          title="Browse published Before & After templates"
+        >
+          <Compass className="h-3.5 w-3.5" />
+          <span className="hidden sm:inline">Explore</span>
+        </Button>
 
         <Button
           variant="default"

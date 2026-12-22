@@ -1,5 +1,6 @@
 import { Muxer, ArrayBufferTarget } from 'mp4-muxer';
-import type { ExportOptions, TimelineSlot, VideoMetadata } from '@/types/project';
+import { ensureCaptionFontsLoaded, renderCaptionsToContext } from '@/engine/captionRenderer';
+import type { CaptionItem, ExportOptions, TimelineSlot, VideoMetadata } from '@/types/project';
 
 export interface ExportProgress {
   phase: 'preparing' | 'encoding' | 'muxing' | 'done';
@@ -128,14 +129,43 @@ function createRenderSurface(width: number, height: number): {
   if (typeof OffscreenCanvas !== 'undefined') {
     const off = new OffscreenCanvas(width, height);
     const ctx = off.getContext('2d', { alpha: false });
-    if (ctx) return { canvas: off, ctx };
+    if (ctx) {
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      return { canvas: off, ctx };
+    }
   }
   const el = document.createElement('canvas');
   el.width = width;
   el.height = height;
   const ctx = el.getContext('2d', { alpha: false });
   if (!ctx) throw new Error('Could not initialize export render canvas.');
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
   return { canvas: el, ctx };
+}
+
+async function waitForDecodedFrame(video: HTMLVideoElement): Promise<void> {
+  if (typeof video.requestVideoFrameCallback === 'function') {
+    await new Promise<void>((resolve) => {
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        window.clearTimeout(fallbackTimer);
+        resolve();
+      };
+      const handle = video.requestVideoFrameCallback(() => done());
+      const fallbackTimer = window.setTimeout(() => {
+        if (typeof video.cancelVideoFrameCallback === 'function') {
+          video.cancelVideoFrameCallback(handle);
+        }
+        done();
+      }, 60);
+    });
+  } else {
+    await new Promise<void>((resolve) => setTimeout(resolve, 16));
+  }
 }
 
 async function seekVideoExact(
@@ -144,8 +174,8 @@ async function seekVideoExact(
   strict = false
 ): Promise<void> {
   const clamped = Math.max(0, Math.min(Math.max(0, video.duration - 0.002), time));
-  const tolerance = strict ? 0.003 : 0.014;
-  // Skip seeking entirely when already on (or frozen at) the target frame
+  const tolerance = strict ? 0.002 : 0.008;
+  // Skip seeking only when already at the exact target (or frozen last frame)
   if (Math.abs(video.currentTime - clamped) < tolerance && video.readyState >= 2) {
     return;
   }
@@ -153,7 +183,7 @@ async function seekVideoExact(
     const timer = window.setTimeout(() => {
       video.removeEventListener('seeked', onSeeked);
       resolve();
-    }, strict ? 800 : 450);
+    }, strict ? 1200 : 800);
     const onSeeked = () => {
       window.clearTimeout(timer);
       video.removeEventListener('seeked', onSeeked);
@@ -162,6 +192,9 @@ async function seekVideoExact(
     video.addEventListener('seeked', onSeeked);
     video.currentTime = clamped;
   });
+
+  // Ensure the crisp decoded frame is fully presented before VideoFrame capture
+  await waitForDecodedFrame(video);
 }
 
 async function loadImage(url: string): Promise<HTMLImageElement> {
@@ -198,21 +231,29 @@ async function loadVideo(url: string): Promise<HTMLVideoElement> {
   return v;
 }
 
+export function getRecommendedBitrateMbps(
+  options: Pick<ExportOptions, 'qualityPreset' | 'resolution' | 'fps'>
+): number {
+  if (options.qualityPreset === 'balanced') return 8;
+  if (options.qualityPreset === 'mobile-fast') return 8;
+  // Instagram Best (Recommended)
+  if (options.resolution === '720p') return 8;
+  return options.fps >= 60 ? 18 : 14;
+}
+
 async function selectH264Codec(
   width: number,
   height: number,
   fps: number,
   bitrate: number
 ): Promise<VideoEncoderConfig | null> {
-  const candidates = [
-    'avc1.64002a', // High Profile L4.2 (1080p60)
-    'avc1.640028', // High Profile L4.0 (1080p30)
-    'avc1.64001f', // High Profile L3.1 (720p)
-    'avc1.4d0028', // Main Profile L4.0
-    'avc1.4d001f', // Main Profile L3.1
-    'avc1.42e028', // Constrained Baseline L4.0
-    'avc1.42001f', // Baseline L3.1
-  ];
+  // Prefer H.264 High Profile L4.0 (avc1.640028), then High L4.2 (for 60fps),
+  // then Main Profile L4.0 (avc1.4d0028), and Baseline only as a last resort.
+  const candidates =
+    fps >= 60
+      ? ['avc1.64002a', 'avc1.640028', 'avc1.4d002a', 'avc1.4d0028', 'avc1.42e028', 'avc1.42001f']
+      : ['avc1.640028', 'avc1.64002a', 'avc1.4d0028', 'avc1.42e028', 'avc1.42001f'];
+
   const hwModes: HardwareAcceleration[] = [
     'prefer-hardware',
     'no-preference',
@@ -227,7 +268,9 @@ async function selectH264Codec(
           width,
           height,
           bitrate,
+          bitrateMode: 'variable',
           framerate: fps,
+          latencyMode: 'quality',
           hardwareAcceleration,
         };
         const support = await VideoEncoder.isConfigSupported(cfg);
@@ -240,6 +283,19 @@ async function selectH264Codec(
     }
   }
   return null;
+}
+
+async function resampleTo48kStereo(buffer: AudioBuffer): Promise<AudioBuffer> {
+  if (buffer.sampleRate === 48000 && buffer.numberOfChannels === 2) {
+    return buffer;
+  }
+  const targetFrames = Math.max(1, Math.ceil(buffer.duration * 48000));
+  const offline = new OfflineAudioContext(2, targetFrames, 48000);
+  const src = offline.createBufferSource();
+  src.buffer = buffer;
+  src.connect(offline.destination);
+  src.start(0);
+  return offline.startRendering();
 }
 
 export function triggerMp4Download(blob: Blob, projectName: string): void {
@@ -261,6 +317,7 @@ export async function exportTimelineToMp4(params: {
   customAudioFile: File | null;
   metadata: VideoMetadata;
   slots: TimelineSlot[];
+  captions?: CaptionItem[];
   options: ExportOptions;
   onProgress: (p: ExportProgress) => void;
   signal?: AbortSignal;
@@ -271,6 +328,7 @@ export async function exportTimelineToMp4(params: {
     customAudioFile,
     metadata,
     slots,
+    captions = [],
     options,
     onProgress,
     signal,
@@ -295,6 +353,11 @@ export async function exportTimelineToMp4(params: {
 
   const encoderConfig = await selectH264Codec(width, height, fps, bitrate);
   if (!encoderConfig) {
+    console.info('[CUTSYNC Export] Fallback to FFmpeg.wasm', {
+      dimensions: `${width}x${height}`,
+      fps,
+      preset: options.qualityPreset,
+    });
     return exportWithFfmpegFallback({
       referenceFile,
       customAudioFile,
@@ -307,15 +370,31 @@ export async function exportTimelineToMp4(params: {
     });
   }
 
+  console.info('[CUTSYNC Export] Starting WebCodecs export', {
+    dimensions: `${width}x${height}`,
+    codec: encoderConfig.codec,
+    bitrate: `${((encoderConfig.bitrate ?? bitrate) / 1_000_000).toFixed(1)} Mbps`,
+    bitrateMode: encoderConfig.bitrateMode ?? 'variable',
+    latencyMode: encoderConfig.latencyMode ?? 'quality',
+    hardwareAcceleration: encoderConfig.hardwareAcceleration ?? 'prefer-hardware',
+    fps,
+    audioTarget: options.includeAudio ? 'mp4a.40.2 @ 192 kbps / 48000 Hz stereo' : 'disabled',
+  });
+
+  // Preload Google Fonts so canvas never falls back to Arial during export
+  if (captions.length > 0) {
+    await ensureCaptionFontsLoaded();
+  }
+
   onProgress({
     phase: 'preparing',
     percent: 4,
     etaSeconds: null,
-    message: `Preparing ${width}×${height} ${fps}fps export…`,
+    message: `Preparing ${width}×${height} ${fps}fps (${encoderConfig.codec})…`,
     engine: 'webcodecs',
   });
 
-  // Decode audio if requested and AAC encoding is supported
+  // Decode audio and resample to 48000 Hz stereo for reliable AAC 192 kbps output
   let audioBuffer: AudioBuffer | null = null;
   let audioSupported = false;
   const audioSourceFile = customAudioFile ?? (metadata.hasAudio ? referenceFile : null);
@@ -328,15 +407,16 @@ export async function exportTimelineToMp4(params: {
       const ctx = new AudioCtx();
       try {
         const raw = await audioSourceFile.arrayBuffer();
-        audioBuffer = await ctx.decodeAudioData(raw.slice(0));
+        const decoded = await ctx.decodeAudioData(raw.slice(0));
+        audioBuffer = await resampleTo48kStereo(decoded);
       } finally {
         void ctx.close().catch(() => {});
       }
 
       const audioSupport = await AudioEncoder.isConfigSupported({
         codec: 'mp4a.40.2',
-        sampleRate: audioBuffer.sampleRate,
-        numberOfChannels: Math.min(2, audioBuffer.numberOfChannels),
+        sampleRate: 48000,
+        numberOfChannels: 2,
         bitrate: 192_000,
       });
       audioSupported = Boolean(audioSupport.supported);
@@ -358,8 +438,8 @@ export async function exportTimelineToMp4(params: {
       ? {
           audio: {
             codec: 'aac',
-            sampleRate: audioBuffer.sampleRate,
-            numberOfChannels: Math.min(2, audioBuffer.numberOfChannels),
+            sampleRate: 48000,
+            numberOfChannels: 2,
           },
         }
       : {}),
@@ -384,8 +464,8 @@ export async function exportTimelineToMp4(params: {
     });
     audioEncoder.configure({
       codec: 'mp4a.40.2',
-      sampleRate: audioBuffer.sampleRate,
-      numberOfChannels: Math.min(2, audioBuffer.numberOfChannels),
+      sampleRate: 48000,
+      numberOfChannels: 2,
       bitrate: 192_000,
     });
   }
@@ -459,13 +539,18 @@ export async function exportTimelineToMp4(params: {
         );
       }
 
+      // Render captions synced to timeline on top of the full-resolution frame
+      if (captions.length > 0) {
+        renderCaptionsToContext(ctx, captions, t, width, height, slot.sourceType);
+      }
+
       const frame = new VideoFrame(canvas as CanvasImageSource, {
         timestamp: frameIdx * frameDurationUs,
         duration: frameDurationUs,
       });
 
-      // Keyframe every 1s AND on every cut boundary for crisp, artifact-free cuts
-      const keyFrame = frameIdx % fps === 0 || isSlotStart;
+      // Force a keyframe every 2 seconds (and high-bitrate VBR handles dark/high-motion scenes)
+      const keyFrame = frameIdx % (fps * 2) === 0;
       videoEncoder.encode(frame, { keyFrame });
       frame.close();
 
@@ -681,7 +766,7 @@ async function exportWithFfmpegFallback(params: {
   ];
 
   if (options.includeAudio && audioFile) {
-    execArgs.push('-map', `${audioInputIdx}:a?`, '-c:a', 'aac', '-b:a', '192k', '-shortest');
+    execArgs.push('-map', `${audioInputIdx}:a?`, '-c:a', 'aac', '-b:a', '192k', '-ar', '48000', '-ac', '2', '-shortest');
   }
 
   execArgs.push(
@@ -689,16 +774,16 @@ async function exportWithFfmpegFallback(params: {
     String(options.fps),
     '-c:v',
     'libx264',
-    '-preset',
-    'veryfast',
-    '-b:v',
-    `${options.bitrateMbps}M`,
-    '-maxrate',
-    `${options.bitrateMbps + 2}M`,
-    '-bufsize',
-    `${options.bitrateMbps * 2}M`,
+    '-profile:v',
+    'high',
+    '-level',
+    '4.0',
     '-pix_fmt',
     'yuv420p',
+    '-crf',
+    '17',
+    '-preset',
+    'medium',
     '-movflags',
     '+faststart',
     'output.mp4'

@@ -6,6 +6,7 @@ import { UploadScreen } from '@/components/UploadScreen';
 import { AnalyzingScreen } from '@/components/AnalyzingScreen';
 import { StudioWorkspace } from '@/components/StudioWorkspace';
 import { ExportModal } from '@/components/ExportModal';
+import { ExploreModal } from '@/components/ExploreModal';
 import {
   analyzeVideoCuts,
   captureFrameThumbnail,
@@ -14,6 +15,7 @@ import {
   refineCutTimestamps,
 } from '@/engine/cutDetector';
 import { analyzeAudioBeats, emptyBeatAnalysis } from '@/engine/beatDetector';
+import { detectVideoTextOverlays, type TextDetectionMode } from '@/engine/textDetector';
 import { restoreLatestProjectFromIndexedDB } from '@/engine/projectStorage';
 import { useProjectStore } from '@/store/useProjectStore';
 import type { CutSensitivity } from '@/types/project';
@@ -30,6 +32,7 @@ export default function App() {
     cutCache,
     beats,
     slots,
+    captions,
     setPhase,
     setAnalysisProgress,
     setAnalysisError,
@@ -37,6 +40,7 @@ export default function App() {
     setCutCache,
     setBeats,
     setSlots,
+    setCaptions,
     isPlaying,
     setIsPlaying,
     splitSlotAtTime,
@@ -46,9 +50,11 @@ export default function App() {
     redo,
     saveToIndexedDB,
     hydrateRestoredProject,
+    loadTemplateFromExplore,
   } = useProjectStore();
 
   const [exportOpen, setExportOpen] = useState(false);
+  const [exploreOpen, setExploreOpen] = useState(false);
   const [isRebuildingCuts, setIsRebuildingCuts] = useState(false);
   const [isRestoring, setIsRestoring] = useState(true);
   const autoSaveTimerRef = useRef<number | null>(null);
@@ -97,6 +103,7 @@ export default function App() {
     projectName,
     sensitivity,
     slots,
+    captions,
     customAudioFile,
     beats,
     referenceFile,
@@ -180,9 +187,13 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [phase, isPlaying, setIsPlaying, setCurrentTime, selectSlot, handleAddCutAtPlayhead, undo, redo]);
 
-  // Full deterministic analysis pipeline
-  const runAnalysis = useCallback(async () => {
+  // Full deterministic analysis pipeline + hybrid text detection
+  const runAnalysis = useCallback(
+    async (opts?: { textMode: TextDetectionMode; geminiApiKey: string }) => {
     if (!referenceFile || !referenceUrl || !metadata) return;
+
+    const textMode = opts?.textMode ?? 'off';
+    const geminiApiKey = opts?.geminiApiKey ?? '';
 
     setAnalysisError(null);
     setPhase('analyzing');
@@ -218,11 +229,38 @@ export default function App() {
       );
 
       setSlots(generatedSlots, true);
+
+      // Hybrid text detection (Vision AI, Local Offline OCR, or Skip)
+      let detectedCaptions: Awaited<ReturnType<typeof detectVideoTextOverlays>> = [];
+      try {
+        detectedCaptions = await detectVideoTextOverlays({
+          mode: textMode,
+          geminiApiKey,
+          referenceFile,
+          videoUrl: referenceUrl,
+          duration: metadata.duration,
+          width: metadata.width,
+          height: metadata.height,
+          slots: generatedSlots,
+          beats: beatResult.beats,
+          onProgress: (pct, status) => setAnalysisProgress(pct, status),
+        });
+      } catch (ocrErr) {
+        const msg =
+          ocrErr instanceof Error ? ocrErr.message : 'Text detection skipped.';
+        toast.warning(`Text detection skipped: ${msg}`);
+      }
+      setCaptions(detectedCaptions);
+
       setAnalysisProgress(100, 'Done!');
       setPhase('studio');
 
       const bpmText = beatResult.bpm > 0 ? ` • ${beatResult.bpm} BPM` : '';
-      toast.success(`Detected ${generatedSlots.length} slots (${cuts.length} cuts)${bpmText}`);
+      const textText =
+        detectedCaptions.length > 0
+          ? ` • ${detectedCaptions.length} text ${detectedCaptions.length === 1 ? 'overlay' : 'overlays'}`
+          : '';
+      toast.success(`Detected ${cuts.length} cuts${bpmText}${textText}`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to analyse video.';
       setAnalysisError(msg);
@@ -240,6 +278,7 @@ export default function App() {
     setCutCache,
     setPhase,
     setSlots,
+    setCaptions,
   ]);
 
   // Instant re-thresholding when changing sensitivity in Studio
@@ -272,7 +311,10 @@ export default function App() {
 
   return (
     <div className="flex min-h-full flex-col bg-bg text-text-primary lg:h-screen lg:overflow-hidden">
-      <TopBar onOpenExport={() => setExportOpen(true)} />
+      <TopBar
+        onOpenExport={() => setExportOpen(true)}
+        onOpenExplore={() => setExploreOpen(true)}
+      />
 
       {isRestoring ? (
         <main className="flex flex-1 items-center justify-center p-6 text-sm text-text-secondary">
@@ -289,7 +331,7 @@ export default function App() {
               transition={{ duration: 0.18, ease: 'easeOut' }}
               className="flex flex-1 flex-col"
             >
-              <UploadScreen onStartAnalysis={() => void runAnalysis()} />
+              <UploadScreen onStartAnalysis={(opts) => void runAnalysis(opts)} />
             </motion.div>
           )}
 
@@ -325,7 +367,16 @@ export default function App() {
         </AnimatePresence>
       )}
 
-      <ExportModal open={exportOpen} onClose={() => setExportOpen(false)} />
+      <ExportModal
+        open={exportOpen}
+        onClose={() => setExportOpen(false)}
+        onOpenExplore={() => setExploreOpen(true)}
+      />
+      <ExploreModal
+        open={exploreOpen}
+        onClose={() => setExploreOpen(false)}
+        onUseTemplate={(tpl) => loadTemplateFromExplore(tpl)}
+      />
       <Toaster theme="dark" position="bottom-right" richColors />
     </div>
   );

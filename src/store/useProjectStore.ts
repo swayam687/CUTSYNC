@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import type {
   AppPhase,
   BeatAnalysis,
+  CaptionItem,
   CutSampleCache,
   CutSensitivity,
   ExportOptions,
@@ -12,11 +13,13 @@ import type {
 import { createId, clamp } from '@/lib/utils';
 import { emptyBeatAnalysis } from '@/engine/beatDetector';
 import { saveProjectToIndexedDB, type RestoredProjectState } from '@/engine/projectStorage';
+import type { ExploreTemplateRecord } from '@/lib/storage';
 
 const MAX_HISTORY = 30;
 
 interface HistorySnapshot {
   slots: TimelineSlot[];
+  captions: CaptionItem[];
 }
 
 interface ProjectStore {
@@ -41,9 +44,11 @@ interface ProjectStore {
   analysisStatus: string;
   analysisError: string | null;
 
-  // Editable slots + selection
+  // Editable slots + captions + selection
   slots: TimelineSlot[];
   selectedSlotId: string | null;
+  captions: CaptionItem[];
+  selectedCaptionId: string | null;
   mediaLibrary: MediaAsset[];
 
   // Playback state
@@ -100,6 +105,14 @@ interface ProjectStore {
   addMediaLibraryAssets: (assets: MediaAsset[]) => void;
   removeMediaLibraryAsset: (assetId: string) => void;
 
+  // Captions
+  setCaptions: (captions: CaptionItem[]) => void;
+  addCaption: (partial?: Partial<Omit<CaptionItem, 'id'>>) => string;
+  updateCaption: (id: string, patch: Partial<Omit<CaptionItem, 'id'>>, pushHistory?: boolean) => void;
+  applyStyleToAllCaptions: (sourceId: string) => void;
+  deleteCaption: (id: string) => void;
+  selectCaption: (id: string | null) => void;
+
   setCurrentTime: (t: number) => void;
   setIsPlaying: (playing: boolean) => void;
   setIsMuted: (muted: boolean) => void;
@@ -109,6 +122,7 @@ interface ProjectStore {
   redo: () => void;
   saveToIndexedDB: () => Promise<void>;
   hydrateRestoredProject: (state: RestoredProjectState) => void;
+  loadTemplateFromExplore: (template: ExploreTemplateRecord) => void;
 }
 
 function revokeSlotThumbnails(slots: TimelineSlot[]) {
@@ -140,6 +154,8 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
 
   slots: [],
   selectedSlotId: null,
+  captions: [],
+  selectedCaptionId: null,
   mediaLibrary: [],
 
   currentTime: 0,
@@ -147,10 +163,11 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   isMuted: false,
 
   exportOptions: {
+    qualityPreset: 'instagram-best',
     resolution: '1080p',
     aspect: '9:16',
     fps: 30,
-    bitrateMbps: 10,
+    bitrateMbps: 14,
     includeAudio: true,
   },
 
@@ -181,6 +198,8 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       beats: emptyBeatAnalysis(),
       slots: [],
       selectedSlotId: null,
+      captions: [],
+      selectedCaptionId: null,
       currentTime: 0,
       isPlaying: false,
       analysisProgress: 0,
@@ -307,7 +326,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
           ...prev.mediaLibrary,
         ];
 
-    const past = [...prev.historyPast.slice(-(MAX_HISTORY - 1)), { slots: prev.slots }];
+    const past = [...prev.historyPast.slice(-(MAX_HISTORY - 1)), { slots: prev.slots, captions: prev.captions }];
     const nextSlots = prev.slots.map((slot) => {
       if (slot.id !== slotId) return slot;
       return {
@@ -340,7 +359,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     const asset = prev.mediaLibrary.find((a) => a.id === assetId);
     if (!asset || asset.kind === 'audio') return;
 
-    const past = [...prev.historyPast.slice(-(MAX_HISTORY - 1)), { slots: prev.slots }];
+    const past = [...prev.historyPast.slice(-(MAX_HISTORY - 1)), { slots: prev.slots, captions: prev.captions }];
     const nextSlots = prev.slots.map((slot) => {
       if (slot.id !== slotId) return slot;
       return {
@@ -368,7 +387,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
 
   keepOriginalSlot: (slotId) => {
     const prev = get();
-    const past = [...prev.historyPast.slice(-(MAX_HISTORY - 1)), { slots: prev.slots }];
+    const past = [...prev.historyPast.slice(-(MAX_HISTORY - 1)), { slots: prev.slots, captions: prev.captions }];
     const nextSlots = prev.slots.map((slot) => {
       if (slot.id !== slotId) return slot;
       return {
@@ -394,7 +413,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
 
   updateSlotTransform: (slotId, patch) => {
     const prev = get();
-    const past = [...prev.historyPast.slice(-(MAX_HISTORY - 1)), { slots: prev.slots }];
+    const past = [...prev.historyPast.slice(-(MAX_HISTORY - 1)), { slots: prev.slots, captions: prev.captions }];
     const nextSlots = prev.slots.map((slot) => {
       if (slot.id !== slotId) return slot;
       return {
@@ -417,7 +436,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   snapshotHistory: () => {
     const prev = get();
     set({
-      historyPast: [...prev.historyPast.slice(-(MAX_HISTORY - 1)), { slots: prev.slots }],
+      historyPast: [...prev.historyPast.slice(-(MAX_HISTORY - 1)), { slots: prev.slots, captions: prev.captions }],
       historyFuture: [],
     });
   },
@@ -464,7 +483,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       slots: nextSlots,
       ...(pushHistory
         ? {
-            historyPast: [...prev.historyPast.slice(-(MAX_HISTORY - 1)), { slots: prev.slots }],
+            historyPast: [...prev.historyPast.slice(-(MAX_HISTORY - 1)), { slots: prev.slots, captions: prev.captions }],
             historyFuture: [],
           }
         : {}),
@@ -516,7 +535,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     set({
       slots: nextSlots,
       selectedSlotId: newSlotId,
-      historyPast: [...prev.historyPast.slice(-(MAX_HISTORY - 1)), { slots: prev.slots }],
+      historyPast: [...prev.historyPast.slice(-(MAX_HISTORY - 1)), { slots: prev.slots, captions: prev.captions }],
       historyFuture: [],
     });
 
@@ -546,13 +565,121 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     set({
       slots: nextSlots,
       selectedSlotId: merged.id,
-      historyPast: [...prev.historyPast.slice(-(MAX_HISTORY - 1)), { slots: prev.slots }],
+      historyPast: [...prev.historyPast.slice(-(MAX_HISTORY - 1)), { slots: prev.slots, captions: prev.captions }],
       historyFuture: [],
     });
   },
 
   addMediaLibraryAssets: (assets) =>
     set((s) => ({ mediaLibrary: [...assets, ...s.mediaLibrary] })),
+
+  setCaptions: (captions) =>
+    set({
+      captions,
+      selectedCaptionId: captions[0]?.id ?? null,
+    }),
+
+  addCaption: (partial) => {
+    const prev = get();
+    const duration = prev.metadata?.duration ?? 10;
+    const start = clamp(partial?.startTime ?? prev.currentTime, 0, Math.max(0, duration - 0.3));
+    const end = clamp(partial?.endTime ?? start + 2.5, start + 0.3, Math.max(start + 0.3, duration));
+    const id = createId('cap');
+    const fontPreset = partial?.fontPreset ?? 'handwritten';
+    const defaultSize = fontPreset === 'handwritten' ? 125 : 110;
+    const item: CaptionItem = {
+      id,
+      text: partial?.text ?? 'your caption here',
+      startTime: Number(start.toFixed(2)),
+      endTime: Number(end.toFixed(2)),
+      fontPreset,
+      color: partial?.color ?? '#FFFFFF',
+      bgStyle: partial?.bgStyle ?? 'shadow',
+      fontSize: partial?.fontSize ?? defaultSize,
+      x: partial?.x ?? 0.5,
+      y: partial?.y ?? 0.5,
+      rotation: partial?.rotation ?? -2,
+      animation: partial?.animation ?? 'word-reveal',
+    };
+    set({
+      captions: [...prev.captions, item],
+      selectedCaptionId: id,
+      historyPast: [
+        ...prev.historyPast.slice(-(MAX_HISTORY - 1)),
+        { slots: prev.slots, captions: prev.captions },
+      ],
+      historyFuture: [],
+    });
+    return id;
+  },
+
+  updateCaption: (id, patch, pushHistory = false) => {
+    const prev = get();
+    const nextCaptions = prev.captions.map((c) => {
+      if (c.id !== id) return c;
+      const merged = { ...c, ...patch };
+      return {
+        ...merged,
+        fontSize: clamp(merged.fontSize, 48, 240),
+        x: clamp(merged.x, 0.05, 0.95),
+        y: clamp(merged.y, 0.05, 0.95),
+        rotation: clamp(merged.rotation, -15, 15),
+        startTime: Math.max(0, Number(merged.startTime.toFixed(2))),
+        endTime: Math.max(merged.startTime + 0.2, Number(merged.endTime.toFixed(2))),
+      };
+    });
+    set({
+      captions: nextCaptions,
+      ...(pushHistory
+        ? {
+            historyPast: [
+              ...prev.historyPast.slice(-(MAX_HISTORY - 1)),
+              { slots: prev.slots, captions: prev.captions },
+            ],
+            historyFuture: [],
+          }
+        : {}),
+    });
+  },
+
+  applyStyleToAllCaptions: (sourceId) => {
+    const prev = get();
+    const src = prev.captions.find((c) => c.id === sourceId);
+    if (!src) return;
+    set({
+      captions: prev.captions.map((c) => ({
+        ...c,
+        fontPreset: src.fontPreset,
+        color: src.color,
+        bgStyle: src.bgStyle,
+        fontSize: src.fontSize,
+        rotation: src.rotation,
+        animation: src.animation,
+        onlyOnReplaced: src.onlyOnReplaced,
+      })),
+      historyPast: [
+        ...prev.historyPast.slice(-(MAX_HISTORY - 1)),
+        { slots: prev.slots, captions: prev.captions },
+      ],
+      historyFuture: [],
+    });
+  },
+
+  deleteCaption: (id) => {
+    const prev = get();
+    const next = prev.captions.filter((c) => c.id !== id);
+    set({
+      captions: next,
+      selectedCaptionId: prev.selectedCaptionId === id ? next[0]?.id ?? null : prev.selectedCaptionId,
+      historyPast: [
+        ...prev.historyPast.slice(-(MAX_HISTORY - 1)),
+        { slots: prev.slots, captions: prev.captions },
+      ],
+      historyFuture: [],
+    });
+  },
+
+  selectCaption: (selectedCaptionId) => set({ selectedCaptionId }),
 
   removeMediaLibraryAsset: (assetId) => {
     const prev = get();
@@ -580,8 +707,12 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     const last = prev.historyPast[prev.historyPast.length - 1];
     set({
       slots: last.slots,
+      captions: last.captions,
       historyPast: prev.historyPast.slice(0, -1),
-      historyFuture: [{ slots: prev.slots }, ...prev.historyFuture.slice(0, MAX_HISTORY - 1)],
+      historyFuture: [
+        { slots: prev.slots, captions: prev.captions },
+        ...prev.historyFuture.slice(0, MAX_HISTORY - 1),
+      ],
     });
   },
 
@@ -591,7 +722,8 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     const next = prev.historyFuture[0];
     set({
       slots: next.slots,
-      historyPast: [...prev.historyPast, { slots: prev.slots }],
+      captions: next.captions,
+      historyPast: [...prev.historyPast, { slots: prev.slots, captions: prev.captions }],
       historyFuture: prev.historyFuture.slice(1),
     });
   },
@@ -609,6 +741,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
         metadata: state.metadata,
         sensitivity: state.sensitivity,
         slots: state.slots,
+        captions: state.captions,
         beats: state.beats,
       });
       set({ lastSavedAt: updatedAt, isSaving: false });
@@ -631,12 +764,82 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       sensitivity: restored.sensitivity,
       slots: restored.slots,
       selectedSlotId: restored.slots[0]?.id ?? null,
+      captions: restored.captions ?? [],
+      selectedCaptionId: restored.captions?.[0]?.id ?? null,
       beats: restored.beats,
       currentTime: 0,
       isPlaying: false,
       historyPast: [],
       historyFuture: [],
       lastSavedAt: restored.updatedAt,
+      analysisError: null,
+    });
+  },
+
+  loadTemplateFromExplore: (template) => {
+    const prev = get();
+    if (prev.referenceUrl?.startsWith('blob:')) URL.revokeObjectURL(prev.referenceUrl);
+    if (prev.customAudioUrl?.startsWith('blob:')) URL.revokeObjectURL(prev.customAudioUrl);
+    revokeSlotThumbnails(prev.slots);
+
+    const file = new File(
+      [template.beforeBlob],
+      `${template.title.replace(/[^a-z0-9-_]+/gi, '-').toLowerCase() || 'template'}.mp4`,
+      { type: template.beforeBlob.type || 'video/mp4' }
+    );
+    const url = URL.createObjectURL(file);
+
+    const clonedSlots: TimelineSlot[] = template.blueprint.slots.map((s) => ({
+      id: createId('slot'),
+      index: s.index,
+      startTime: s.startTime,
+      endTime: s.endTime,
+      duration: s.duration,
+      sourceType: 'original',
+      thumbnailUrl: '',
+      cropMode: s.cropMode,
+      panX: s.panX,
+      panY: s.panY,
+      zoom: s.zoom,
+      trimOffset: 0,
+      alignedToBeat: s.alignedToBeat,
+    }));
+
+    const clonedCaptions: CaptionItem[] = template.blueprint.captions.map((c) => ({
+      ...c,
+      id: createId('cap'),
+    }));
+
+    const isVertical = template.aspect === '9:16' || template.aspect === '4:5';
+    const meta: VideoMetadata = {
+      name: file.name,
+      size: file.size,
+      type: file.type,
+      duration: template.duration,
+      width: isVertical ? 1080 : 1920,
+      height: isVertical ? 1920 : 1080,
+      aspectRatioLabel: template.aspect === 'source' ? 'Source' : template.aspect,
+      hasAudio: template.blueprint.beats.source !== 'none',
+    };
+
+    set({
+      projectId: createId('proj'),
+      projectName: `${template.title} (Remix)`,
+      phase: 'studio', // Jump straight into Editor — NO loading/analysis screen!
+      referenceFile: file,
+      referenceUrl: url,
+      customAudioFile: null,
+      customAudioUrl: null,
+      metadata: meta,
+      slots: clonedSlots,
+      selectedSlotId: clonedSlots[0]?.id ?? null,
+      captions: clonedCaptions,
+      selectedCaptionId: clonedCaptions[0]?.id ?? null,
+      beats: template.blueprint.beats,
+      currentTime: 0,
+      isPlaying: false,
+      historyPast: [],
+      historyFuture: [],
       analysisError: null,
     });
   },

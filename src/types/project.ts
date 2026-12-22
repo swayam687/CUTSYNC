@@ -11,6 +11,7 @@ export interface VideoMetadata {
   height: number;
   aspectRatioLabel: string;
   hasAudio: boolean;
+  sourceUrl?: string;
 }
 
 export interface TimelineSlot {
@@ -62,12 +63,36 @@ export interface CutSampleCache {
   times: number[];
 }
 
+export type ExportQualityPreset = 'instagram-best' | 'balanced' | 'mobile-fast';
+
 export interface ExportOptions {
+  qualityPreset: ExportQualityPreset;
   resolution: '720p' | '1080p';
   aspect: '9:16' | '16:9' | '1:1' | '4:5' | 'source';
   fps: 30 | 60;
-  bitrateMbps: number; // 6 to 8 Mbps default
+  bitrateMbps: number; // 14 Mbps default for 1080p 30fps, 18 Mbps for 1080p 60fps, 8 Mbps for 720p
   includeAudio: boolean;
+}
+
+export type CaptionFontPreset = 'handwritten' | 'bold' | 'clean' | 'serif' | 'mono';
+export type CaptionBgStyle = 'none' | 'pill' | 'shadow';
+export type CaptionAnimation = 'none' | 'word-reveal' | 'pop';
+
+export interface CaptionItem {
+  id: string;
+  text: string;
+  startTime: number;
+  endTime: number;
+  fontPreset: CaptionFontPreset;
+  color: string; // default '#FFFFFF'
+  bgStyle: CaptionBgStyle; // 'none' or soft drop shadow for handwritten
+  fontSize: number; // relative to 1080p canvas width (e.g. 56–110px)
+  x: number; // 0 to 1 (0.5 = center)
+  y: number; // 0 to 1 (0.5 = center)
+  rotation: number; // -15 to 15 degrees
+  animation: CaptionAnimation;
+  visible?: boolean; // default true
+  onlyOnReplaced?: boolean; // hide over kept original reference clips
 }
 
 export interface SavedProjectRecord {
@@ -83,5 +108,6 @@ export interface SavedProjectRecord {
       replacementBlobKey?: string;
     }
   >;
+  captions?: CaptionItem[];
   beats: BeatAnalysis;
 }

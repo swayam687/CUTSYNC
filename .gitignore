@@ -27,3 +27,8 @@ pnpm-debug.log*
 .env
 .env.*
 !.env.example
+
+# Python / Backend
+__pycache__/
+*.py[cod]
+backend/cookies.txt

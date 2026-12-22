@@ -1,5 +1,42 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
-import type { SavedProjectRecord } from '@/types/project';
+import type {
+  BeatAnalysis,
+  CaptionItem,
+  SavedProjectRecord,
+  TimelineSlot,
+} from '@/types/project';
+
+export interface ExploreTemplateRecord {
+  id: string;
+  title: string;
+  creator: string;
+  createdAt: number;
+  duration: number;
+  bpm: number;
+  slotCount: number;
+  captionCount: number;
+  aspect: string;
+  beforeBlob: Blob;
+  afterBlob: Blob;
+  blueprint: {
+    slots: Array<
+      Pick<
+        TimelineSlot,
+        | 'index'
+        | 'startTime'
+        | 'endTime'
+        | 'duration'
+        | 'cropMode'
+        | 'panX'
+        | 'panY'
+        | 'zoom'
+        | 'alignedToBeat'
+      >
+    >;
+    beats: BeatAnalysis;
+    captions: Array<Omit<CaptionItem, 'id'>>;
+  };
+}
 
 interface CutSyncDB extends DBSchema {
   projects: {
@@ -17,10 +54,15 @@ interface CutSyncDB extends DBSchema {
       updatedAt: number;
     };
   };
+  explore_templates: {
+    key: string;
+    value: ExploreTemplateRecord;
+    indexes: { 'by-created': number };
+  };
 }
 
 const DB_NAME = 'cutsync-local-db';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 let dbPromise: Promise<IDBPDatabase<CutSyncDB>> | null = null;
 
@@ -28,9 +70,17 @@ function getDb(): Promise<IDBPDatabase<CutSyncDB>> {
   if (!dbPromise) {
     dbPromise = openDB<CutSyncDB>(DB_NAME, DB_VERSION, {
       upgrade(db) {
-        const projectStore = db.createObjectStore('projects', { keyPath: 'id' });
-        projectStore.createIndex('by-updated', 'updatedAt');
-        db.createObjectStore('blobs', { keyPath: 'key' });
+        if (!db.objectStoreNames.contains('projects')) {
+          const projectStore = db.createObjectStore('projects', { keyPath: 'id' });
+          projectStore.createIndex('by-updated', 'updatedAt');
+        }
+        if (!db.objectStoreNames.contains('blobs')) {
+          db.createObjectStore('blobs', { keyPath: 'key' });
+        }
+        if (!db.objectStoreNames.contains('explore_templates')) {
+          const exploreStore = db.createObjectStore('explore_templates', { keyPath: 'id' });
+          exploreStore.createIndex('by-created', 'createdAt');
+        }
       },
     });
   }
@@ -74,4 +124,20 @@ export async function loadMediaBlob(key: string): Promise<File | null> {
   const entry = await db.get('blobs', key);
   if (!entry) return null;
   return new File([entry.blob], entry.name, { type: entry.type || entry.blob.type });
+}
+
+export async function saveExploreTemplate(record: ExploreTemplateRecord): Promise<void> {
+  const db = await getDb();
+  await db.put('explore_templates', record);
+}
+
+export async function listExploreTemplates(): Promise<ExploreTemplateRecord[]> {
+  const db = await getDb();
+  const all = await db.getAllFromIndex('explore_templates', 'by-created');
+  return all.reverse();
+}
+
+export async function deleteExploreTemplate(id: string): Promise<void> {
+  const db = await getDb();
+  await db.delete('explore_templates', id);
 }

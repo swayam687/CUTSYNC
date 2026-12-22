@@ -1,5 +1,6 @@
 import { drawSlotFrameToCanvas } from '@/engine/exporter';
-import type { TimelineSlot } from '@/types/project';
+import { renderCaptionsToContext } from '@/engine/captionRenderer';
+import type { CaptionItem, TimelineSlot } from '@/types/project';
 
 export interface PreviewRendererCallbacks {
   onTimeUpdate: (time: number) => void;
@@ -23,6 +24,7 @@ export class PreviewRenderer {
   private replacementImages = new Map<string, HTMLImageElement>();
 
   private slots: TimelineSlot[] = [];
+  private captions: CaptionItem[] = [];
   private duration = 0;
   private currentTime = 0;
   private isPlaying = false;
@@ -81,6 +83,11 @@ export class PreviewRenderer {
       this.masterAudio.muted = this.isMuted;
       this.masterAudio.volume = this.volume;
     }
+  }
+
+  public syncCaptions(captions: CaptionItem[]): void {
+    this.captions = captions;
+    this.renderFrameAt(this.currentTime);
   }
 
   /** Sync cached replacement <video> and <img> elements whenever slots change. */
@@ -376,6 +383,7 @@ export class PreviewRenderer {
       const img = this.replacementImages.get(slot.id);
       if (img && img.complete && img.naturalWidth > 0) {
         drawSlotFrameToCanvas(this.ctx, img, img.naturalWidth, img.naturalHeight, w, h, slot);
+        renderCaptionsToContext(this.ctx, this.captions, t, w, h, slot.sourceType);
         this.hasDrawnFrame = true;
         return;
       }
@@ -387,6 +395,7 @@ export class PreviewRenderer {
       const repV = this.replacementVideos.get(slot.id);
       if (repV && repV.readyState >= 2 && repV.videoWidth > 0) {
         drawSlotFrameToCanvas(this.ctx, repV, repV.videoWidth, repV.videoHeight, w, h, slot);
+        renderCaptionsToContext(this.ctx, this.captions, t, w, h, slot.sourceType);
         this.hasDrawnFrame = true;
         return;
       }
@@ -404,6 +413,7 @@ export class PreviewRenderer {
         h,
         slot
       );
+      renderCaptionsToContext(this.ctx, this.captions, t, w, h, slot.sourceType);
       this.hasDrawnFrame = true;
     }
   }
