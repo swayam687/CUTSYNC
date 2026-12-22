@@ -1,9 +1,21 @@
+import { useEffect, useState } from 'react';
 import { motion } from 'motion/react';
-import { ScanLine, Music2 } from 'lucide-react';
+import { ScanLine, Music2, Clock } from 'lucide-react';
 import { useProjectStore } from '@/store/useProjectStore';
 
 export function AnalyzingScreen() {
   const { metadata, analysisProgress, analysisStatus } = useProjectStore();
+  const [elapsedSec, setElapsedSec] = useState(0);
+
+  useEffect(() => {
+    const startMs = performance.now();
+    const id = window.setInterval(() => {
+      setElapsedSec(Math.floor((performance.now() - startMs) / 1000));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const elapsedLabel = `${Math.floor(elapsedSec / 60)}:${String(elapsedSec % 60).padStart(2, '0')}`;
 
   return (
     <main className="mx-auto flex w-full max-w-lg flex-1 flex-col items-center justify-center px-4 py-12">
@@ -33,9 +45,15 @@ export function AnalyzingScreen() {
           <span className="truncate text-text-secondary">
             {analysisStatus || 'Initializing Web Worker…'}
           </span>
-          <span className="ml-3 shrink-0 font-mono font-semibold tabular-nums text-[#C4B5FD]">
-            {Math.round(analysisProgress)}%
-          </span>
+          <div className="ml-3 flex shrink-0 items-center gap-2 font-mono tabular-nums">
+            <span className="inline-flex items-center gap-1 text-text-muted" title="Actual elapsed time">
+              <Clock className="h-3 w-3" />
+              {elapsedLabel}
+            </span>
+            <span className="font-semibold text-[#C4B5FD]">
+              {Math.round(analysisProgress)}%
+            </span>
+          </div>
         </div>
 
         <div className="mt-5 grid grid-cols-2 gap-2.5 text-[11px] text-text-muted">

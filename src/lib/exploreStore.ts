@@ -441,21 +441,34 @@ export async function publishOfficialTemplate(params: {
   beforeFile: File;
   blueprint: ExploreTemplateRecord['blueprint'] & { duration: number; aspect: string };
 }): Promise<RemoteExploreTemplate> {
-  const form = new FormData();
-  form.append('title', params.title.trim() || 'Official CUTSYNC Template');
-  form.append('creator_name', params.creator.trim() || 'CUTSYNC Official');
-  form.append('tags', params.tags.trim());
-  form.append('blueprint_json', JSON.stringify(params.blueprint));
-  if (params.sourceUrl) form.append('source_url', params.sourceUrl);
-  form.append('is_official', 'true');
-  form.append('is_featured', params.isFeatured ? 'true' : 'false');
-  form.append('before_video', params.beforeFile, params.beforeFile.name || 'reference.mp4');
+  const uploaded = await uploadBlobDirectToCloudinary(
+    params.beforeFile,
+    params.beforeFile.name || 'reference.mp4'
+  );
 
-  const res = await fetch(`${getApiBaseUrl()}/api/templates`, {
-    method: 'POST',
-    headers: { 'X-Admin-Secret': params.adminSecret },
-    body: form,
-  });
+  const res = await fetchWithRetry(
+    `${getApiBaseUrl()}/api/templates/direct`,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Admin-Secret': params.adminSecret,
+      },
+      body: JSON.stringify({
+        title: params.title.trim() || 'Official CUTSYNC Template',
+        creator_name: params.creator.trim() || 'CUTSYNC Official',
+        tags: params.tags.trim(),
+        blueprint_json: JSON.stringify(params.blueprint),
+        before_video_url: uploaded.secure_url,
+        before_public_id: uploaded.public_id,
+        source_url: params.sourceUrl || null,
+        is_official: true,
+        is_featured: params.isFeatured,
+      }),
+    },
+    2,
+    30_000
+  );
 
   if (!res.ok) {
     let msg = `Publish failed (${res.status})`;

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { toast } from 'sonner';
 import {
   Undo2,
@@ -9,9 +9,15 @@ import {
   Scissors,
   RotateCcw,
   Compass,
+  Smartphone,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useProjectStore } from '@/store/useProjectStore';
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
+}
 
 interface TopBarProps {
   onOpenExport: () => void;
@@ -36,6 +42,33 @@ export function TopBar({ onOpenExport, onOpenExplore }: TopBarProps) {
   } = useProjectStore();
 
   const [justSaved, setJustSaved] = useState(false);
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null);
+
+  useEffect(() => {
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setInstallPrompt(e as BeforeInstallPromptEvent);
+    };
+    const onInstalled = () => {
+      setInstallPrompt(null);
+      toast.success('CUTSYNC installed to your home screen!');
+    };
+    window.addEventListener('beforeinstallprompt', onBeforeInstall);
+    window.addEventListener('appinstalled', onInstalled);
+    return () => {
+      window.removeEventListener('beforeinstallprompt', onBeforeInstall);
+      window.removeEventListener('appinstalled', onInstalled);
+    };
+  }, []);
+
+  const handleInstall = async () => {
+    if (!installPrompt) return;
+    await installPrompt.prompt();
+    const choice = await installPrompt.userChoice;
+    if (choice.outcome === 'accepted') {
+      setInstallPrompt(null);
+    }
+  };
 
   const canExport = phase === 'studio' && slots.length > 0 && Boolean(referenceFile);
 
@@ -136,6 +169,19 @@ export function TopBar({ onOpenExport, onOpenExplore }: TopBarProps) {
               <span className="hidden sm:inline">{justSaved ? 'Saved' : 'Save'}</span>
             </Button>
           </>
+        )}
+
+        {installPrompt && (
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => void handleInstall()}
+            className="h-8 border-[#7C3AED]/40 bg-[#7C3AED]/15 px-2.5 text-[#C4B5FD] hover:bg-[#7C3AED]/25"
+            title="Install CUTSYNC as an offline app"
+          >
+            <Smartphone className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">Install</span>
+          </Button>
         )}
 
         <Button

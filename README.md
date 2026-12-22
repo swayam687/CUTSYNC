@@ -1,126 +1,210 @@
+<div align="center">
+
 # CUTSYNC
 
 **Every edit has a rhythm. Find it. Replace it. Make it yours.**
 
-CUTSYNC is a browser-based, **zero-AI** reference video template editor. Upload any short-form edit or reel, automatically detect its exact cuts and beats locally in your browser, swap individual shots with your own photos or videos (or keep the original clip), preview continuously with synced audio, and export an Instagram-ready MP4.
+A local-first, browser-based video template & beat-sync editor for Instagram Reels, YouTube Shorts, and TikTok — built to run smoothly on both laptops and phones.
+
+[![React](https://img.shields.io/badge/React-18.3-61DAFB?style=flat-square&logo=react&logoColor=black)](https://react.dev)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178C6?style=flat-square&logo=typescript&logoColor=white)](https://www.typescriptlang.org)
+[![Vite](https://img.shields.io/badge/Vite-6.1-646CFF?style=flat-square&logo=vite&logoColor=white)](https://vite.dev)
+[![FastAPI](https://img.shields.io/badge/FastAPI-Backend-009688?style=flat-square&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com)
+[![PWA Ready](https://img.shields.io/badge/PWA-Installable-7C3AED?style=flat-square)](https://cutsync-psi.vercel.app)
+[![License](https://img.shields.io/badge/License-MIT-A1A1AA?style=flat-square)](#roadmap--license)
+[![Status](https://img.shields.io/badge/Status-Live-22C55E?style=flat-square)](https://cutsync-psi.vercel.app)
+
+**[Launch Live App](https://cutsync-psi.vercel.app)** · **[Report a Bug](https://github.com/swayam687/CUTSYNC/issues)**
+
+<br />
+
+![CUTSYNC App Demo](./assets/demo.gif)
+
+</div>
 
 ---
 
-## The Problem It Solves
+## The Problem
 
-Recreating the pacing of a great Reel, TikTok, or montage usually forces creators to do tedious manual work:
+Short-form creators, editors, and everyday phone users love recreating trending edits — but doing it manually is slow and frustrating:
 
-1. Scrub frame-by-frame in an editor to find every cut timestamp.
-2. Drop markers on every music beat by ear.
-3. Manually trim and align every replacement photo/video to fit each exact duration.
-4. Re-export and hope the bitrate/aspect ratio doesn't turn blurry after upload.
-
-On top of that, most modern template tools either lock you into closed apps, watermark exports, upload your personal footage to cloud servers, or charge credits for "AI" features that a simple deterministic algorithm handles faster and more reliably.
+- **Manual cut hunting:** Scrubbing frame-by-frame to mark every scene change by hand.
+- **Tedious beat matching:** Trying to line up photos and video clips to music drops by ear.
+- **Blurry re-uploads:** Losing crispness after exporting at the wrong resolution, aspect ratio, or bitrate.
+- **Heavy, locked-in tools:** Most template apps require desktop software, add watermarks, charge per-credit fees, or upload all of your personal raw clips to remote servers just to render a 15-second reel.
 
 ---
 
-## Why This Approach
+## Why This Solution? (Design Philosophy)
 
-CUTSYNC solves the entire workflow with **deterministic signal processing directly inside the browser**:
+CUTSYNC is designed around a simple principle: **let the browser do the heavy lifting, and keep the workflow laser-focused.**
 
-- **Cut Detection (`src/engine/cutDetector.ts` + `cutDetector.worker.ts`)**
-  - Downscales sampled frames to `160×90` inside a Web Worker so mobile RAM stays low.
-  - Computes **Chi-Square RGB histogram difference** + **mean luminance delta** between consecutive frames.
-  - Applies **MAD-based adaptive thresholding** with a minimum shot guard (`0.2s–0.45s`) so camera flashes and strobes don't trigger false cuts.
-  - Runs a **frame-accurate refinement pass** (`1/30s` steps inside `±0.14s`) around every candidate cut so old footage doesn't bleed across boundaries.
-  - Caches raw signal curves so changing sensitivity (**Low / Medium / High**) re-thresholds cuts without re-decoding the whole video.
-- **Beat & BPM Detection (`src/engine/beatDetector.ts`)**
-  - Decodes audio locally using the **Web Audio API**.
-  - Runs a pure TypeScript **Radix-2 Cooley-Tukey FFT** to compute **RMS energy** and **spectral flux**, detects onset peaks with local adaptive thresholding, and estimates **BPM** via inter-onset-interval (IOI) histogram clustering.
-  - Visualizes the real audio waveform using **WaveSurfer.js** with beat markers overlaid directly on the timeline.
-- **Continuous Live Preview (`src/engine/previewRenderer.ts`)**
-  - Uses an HTML5 `<canvas>` synced to the master audio/video clock via `requestAnimationFrame`.
-  - Pre-buffers the next replacement video slot ahead of the cut and retains the last valid frame during seeks to prevent black frames.
-- **Instagram-Ready MP4 Export (`src/engine/exportEngine.ts`)**
-  - Renders frame-by-frame onto an **`OffscreenCanvas`** (with `imageSmoothingQuality = 'high'`) matching the exact preview framing, pan, zoom, and trim offset.
-  - Encodes **H.264 + AAC** using **WebCodecs API + `mp4-muxer`** (hardware-accelerated first, software fallback) with cut-aligned keyframes and configurable bitrate (`6–16 Mbps`, default `10 Mbps` at `1080×1920 30fps`).
-  - Includes a full slot-aware **`FFmpeg.wasm`** fallback for browsers without WebCodecs.
-- **Local Persistence (`src/engine/projectStorage.ts`)**
-  - Auto-saves project state, slot metadata, thumbnails, and uploaded media blobs to **IndexedDB** so refreshing the browser restores your work intact.
-
----
-
-## Other Ways to Solve This (and Why I Chose This Way)
-
-| Approach | Pros | Drawbacks | Why CUTSYNC Didn't Use It |
-| :--- | :--- | :--- | :--- |
-| **AI / Vision APIs** | Can understand semantic scenes and subjects. | Slow, requires API keys/cost, non-deterministic results, and sends user videos to third-party servers. | Detecting hard cuts and audio beats is a classic signal-processing problem. You don't need an LLM or ML model to measure histogram spikes or spectral flux. |
-| **Server-Side FFmpeg Backend** | Consistent encoding regardless of user hardware; can process huge files. | Requires uploading large videos, paying for compute/storage/bandwidth, and handling user privacy/retention. | Running locally removes server costs completely, keeps footage private, and lets the user start editing instantly with zero upload wait. |
-| **Pure FFmpeg.wasm in Browser** | Familiar CLI tooling, works without WebCodecs. | Heavy WASM download, slower single-threaded encoding, high RAM pressure on mobile Safari/Chrome. | Used only as a **fallback**. Primary export uses native **WebCodecs + `mp4-muxer`** for faster hardware-accelerated H.264 encoding and lower memory usage. |
-| **Heavy Desktop NLEs** | Maximum creative control and effects. | Slow setup for quick template swaps, steep learning curve, poor phone workflow. | CUTSYNC stays laser-focused on one job: **detect rhythm → replace slots → preview → export**. No filters, stickers, or bloated menus. |
-| **CUTSYNC (Web Worker + Web Audio FFT + WebCodecs + IndexedDB)** | **Zero server cost, zero AI, 100% private, deterministic, fast on laptop & phone, auto-saves locally.** | Depends on browser codec support (handled via FFmpeg.wasm fallback). | Best balance of speed, privacy, accuracy, reliability, and mobile + desktop usability. |
+| Decision | Why It Matters |
+| :--- | :--- |
+| **Local-First Processing** | Video analysis, beat detection, live preview, local saves, and MP4 encoding all run directly in the browser. Your unreplaced personal media stays private on your device. |
+| **Deterministic Rhythm Detection** | Scene cuts and music beats are detected locally using fast, predictable signal processing — zero AI API cost, zero waiting in cloud render queues, and instant offline usability. |
+| **Hardware-Accelerated Browser Export** | Uses **WebCodecs + `mp4-muxer`** (with an automatic `FFmpeg.wasm` fallback) to produce sharp, watermark-free MP4s with high-bitrate H.264 video and AAC audio. |
+| **Direct-to-CDN Media Sync** | When users opt in to share a template in **Explore**, the browser requests a short-lived signature and uploads directly to Cloudinary — keeping the API backend lightweight, fast, and free of large video proxy bottlenecks. |
+| **Phone + Laptop First** | Adaptive interface: a resizable multi-track studio on desktop and native swipe-up slot cards/drawers on mobile, installable as an offline-capable **PWA**. |
 
 ---
 
 ## Key Features
 
-- **Adaptive Desktop & Mobile UI**
-  - **Desktop (`lg+`)**: Resizable studio layout (`react-resizable-panels`) with Media Library, Live Preview, Slot Inspector, and a 4-track interactive Timeline (`localStorage` persists panel sizes).
-  - **Mobile (`< lg`)**: Pinned Preview on top with touch-friendly Slot Cards below. **Tap** jumps to the slot and pauses; **long-press (`450ms`)** or tap **Crop** opens a swipe-to-dismiss `Vaul` bottom drawer.
-- **Per-Slot Non-Destructive Editing**
-  - Every slot defaults to `original`. Replacing Slot #3 never alters other slots' timing, order, or footage.
-  - **Keep Original** reverts any slot back to the reference clip in one click.
-  - **Manual Cuts**: Split at playhead (**Add Cut** or press `S`) when auto-detection misses a cut, drag cut boundaries to adjust timing, or merge unwanted cuts back.
-  - **Smart Clip Length Handling**:
-    - *Shorter replacement video*: Shows an exact shortfall warning (e.g., `1.40s shorter`) and defaults to **Freeze Last Frame** (with an optional **Loop Clip** toggle) so old reference media never bleeds through.
-    - *Longer replacement video*: Visual **Select Clip Part** slice picker lets you choose which exact window plays inside the slot.
-  - **Framing Controls**: `Fill` / `Fit`, `Zoom` (`1×–3×`), `Pan X`, and `Pan Y` per slot, updated live in preview and matched identically in export.
-- **Custom Audio Track Support**
-  - If the reference video has no audio, beat detection skips cleanly and you can upload your own MP3/WAV track.
-- **Undo / Redo & Local Auto-Save**
-  - Full Undo/Redo stack (`Ctrl+Z` / `Ctrl+Y`) and debounced IndexedDB auto-save.
+- **Recreate Any Reel (`Copy a Reel`):** Upload a reference video (MP4, MOV, or WebM) or import a supported link to automatically detect visual cuts, music beats, and BPM — then swap any shot with your own photo or clip without disturbing the rest of the edit.
+- **Build Straight from a Song (`Create from Song`):** Load a local `.mp3`/`.wav`/`.m4a` file or paste a supported song link, scrub the waveform with `15s` / `30s` / `Custom` windows, snap to the **Beat Drop**, pick a pacing vibe (*Chill*, *Balanced*, or *Fast Hype*), and bulk-drop photos/videos to auto-generate a beat-synced timeline.
+- **Non-Destructive Slot Editing:** Every segment becomes an independent slot with **Keep Original**, **Fit / Fill**, **Zoom**, **Pan X/Y**, **Trim Offset**, short-clip handling (*Freeze* or *Loop*), manual cut splitting/merging, and **Delete Part / Beat Range** with optional audio ripple-cutting.
+- **Reel-Ready Captions & Styling:** Five built-in Google Font presets (*Handwritten Marker*, *Bold Reel*, *Clean Modern*, *Cinematic Serif*, *Typewriter*), drag-to-position on the preview canvas, timeline resize handles, **Apply Style to All**, script auto-sync, reusable **Caption Blueprints**, and subtle per-slot transitions & filters.
+- **Optional Hybrid Text Detection:** Automatically pre-fill on-screen captions using **Local Offline OCR** (`tesseract.js`) or optional **Vision AI** with your own browser-stored key (never sent to any admin dashboard).
+- **Smooth Live Preview & Crisp Export:** Real-time canvas preview synchronized to audio with **zero echo**, safe-zone overlay guides, and export tiers ranging from **Mobile Fast (720p)** and **Instagram Best (1080p)** up to **Studio Master (Near-Lossless)**.
+- **Real-Time Progress Tracking:** Displays actual elapsed `MM:SS` timers during both video analysis and MP4 export, alongside frame-measured time-remaining estimates.
+- **Opt-In Community Explore:** Export with consent to publish **Before & After** showcases and anonymized template blueprints across all devices — with 1-tap remixing and an automatic background retry queue.
+- **Local Persistence & Offline PWA:** Auto-saves projects and media blobs in **IndexedDB** with Undo/Redo, plus an installable Progressive Web App shell that boots cleanly offline.
 
 ---
 
-## Keyboard Shortcuts (Desktop)
+## Visual Showcase
 
-| Key | Action |
-| :--- | :--- |
-| `Space` | Play / Pause |
-| `←` / `→` | Previous / Next Cut |
-| `S` | Split / Add Cut at Playhead |
-| `Ctrl + Z` | Undo |
-| `Ctrl + Y` / `Ctrl + Shift + Z` | Redo |
+> Drop real screenshots and a short demo GIF into `./assets/` using the filenames listed below to bring this section to life.
+
+| Desktop Studio Workspace | Mobile Slot-Card Editor |
+| :---: | :---: |
+| ![Desktop Studio Workspace](./assets/desktop-studio.png) | ![Mobile Slot-Card Editor](./assets/mobile-editor.png) |
+
+| Create from Song (Waveform Scrubber) | Explore Community (Before & After) |
+| :---: | :---: |
+| ![Create from Song Waveform Scrubber](./assets/song-mode.png) | ![Explore Community Templates](./assets/explore-tab.png) |
+
+---
+
+## High-Level Architecture
+
+```mermaid
+flowchart LR
+    subgraph Client["User Browser (React + Vite PWA)"]
+        UI["Adaptive Studio UI\n(Desktop + Mobile)"]
+        Engine["Local Processing Engine\n(Web Worker · Web Audio · WebCodecs)"]
+        IDB[("IndexedDB\n(Projects & Offline Media)")]
+        UI <--> Engine
+        UI <--> IDB
+    end
+
+    subgraph API["Backend API (FastAPI on Render)"]
+        Routes["Link Fetcher · Upload Signing\nTemplate Metadata · Admin API"]
+    end
+
+    subgraph Cloud["Cloud Persistence"]
+        CDN[("Cloudinary\n(Video CDN)")]
+        DB[("Neon PostgreSQL\n(Template Blueprints)")]
+    end
+
+    UI -- "Metadata & Signed URL Requests" --> Routes
+    UI -- "Direct Signed Video Upload\n(Opt-In Explore)" --> CDN
+    CDN -- "Streamed Playback URLs" --> UI
+    Routes <--> DB
+    Routes -- "Asset Cleanup (Admin)" --> CDN
+```
 
 ---
 
 ## Tech Stack
 
-- **UI & State**: React 18, TypeScript, Vite, Tailwind CSS, Zustand, Lucide React
-- **Studio UX**: `react-resizable-panels`, `vaul`, `motion`, `sonner`, `wavesurfer.js`
-- **Signal Processing**: Web Workers, OffscreenCanvas/Canvas 2D, Web Audio API (custom Radix-2 FFT)
-- **Export**: WebCodecs API + `mp4-muxer` (primary), `@ffmpeg/ffmpeg` (fallback)
-- **Persistence**: IndexedDB (`idb`)
+| Category | Technologies |
+| :--- | :--- |
+| **Frontend** | React 18, TypeScript 5.7, Vite 6, Tailwind CSS, Zustand, Lucide React |
+| **UI / UX & Audio** | `motion`, `vaul`, `react-resizable-panels`, `sonner`, `wavesurfer.js` |
+| **Media Processing** | WebCodecs API, `mp4-muxer`, `@ffmpeg/ffmpeg` (fallback), Web Audio API, Web Workers |
+| **Optional Text OCR** | `tesseract.js` (offline browser OCR), `@google/genai` (optional user-supplied key) |
+| **Backend** | Python 3.12, FastAPI, Uvicorn, `httpx`, `yt-dlp`, `slowapi`, `python-multipart` |
+| **Database & Media** | IndexedDB (`idb`), Neon PostgreSQL (`asyncpg`), Cloudinary |
+| **Hosting & Delivery** | Vercel (Frontend + PWA), Render + Docker (Backend API) |
 
 ---
 
-## Run Locally
+## Getting Started (Quickstart)
 
+### Prerequisites
+- **Node.js** `18+` and **npm**
+- **Python** `3.12+` *(optional — required only for link fetching, Explore Cloud sync, and the Admin panel)*
+- **FFmpeg** *(optional locally — included in `backend/Dockerfile` for media merging)*
+
+### 1. Clone the Repository
+```bash
+git clone https://github.com/swayam687/CUTSYNC.git
+cd CUTSYNC
+```
+
+### 2. Run the Frontend
 ```bash
 npm install
 npm run dev
 ```
+Open **`http://localhost:5173`** in your browser. Core editing, beat-sync mode, live preview, local saves, and MP4 export all work right away without needing a backend.
 
-Open `http://localhost:5173` in Chrome or Edge.
-
-To test on your phone over the same Wi-Fi network:
-
+### 3. Run the Backend *(Optional)*
 ```bash
-npm run dev -- --host
+cd backend
+python -m venv .venv
+# Windows: .venv\Scripts\activate  |  macOS/Linux: source .venv/bin/activate
+pip install -r requirements.txt
+uvicorn main:app --reload --port 8000
+```
+Health check: `GET http://localhost:8000/api/health`
+
+### 4. Environment Variables (`.env.example`)
+Create a `.env` file locally (never commit it) using safe placeholders:
+
+```env
+# Frontend (Vercel / Vite)
+VITE_API_URL=http://localhost:8000
+VITE_GEMINI_API_KEY=YOUR_OPTIONAL_GEMINI_API_KEY_HERE
+
+# Backend (Render / FastAPI)
+DATABASE_URL=YOUR_NEON_POSTGRES_CONNECTION_STRING_HERE
+CLOUDINARY_CLOUD_NAME=YOUR_CLOUDINARY_CLOUD_NAME_HERE
+CLOUDINARY_API_KEY=YOUR_CLOUDINARY_API_KEY_HERE
+CLOUDINARY_API_SECRET=YOUR_CLOUDINARY_API_SECRET_HERE
+ADMIN_SECRET=YOUR_STRONG_ADMIN_PASSCODE_HERE
+FRONTEND_URL=http://localhost:5173
 ```
 
-Then open the **Network** URL printed in your terminal on your phone.
+---
 
-### Build for Production
+## Project Structure
 
-```bash
-npm run build
-npm run preview
+```text
+CUTSYNC/
+├── backend/              # FastAPI service, Dockerfile, and Python dependencies
+├── public/               # PWA manifest, service worker, and app icons
+├── src/
+│   ├── components/       # Studio UI, Timeline, Explore, Admin, and Song Mode views
+│   ├── engine/           # Browser media engine (cut/beat analysis, preview, MP4 export)
+│   ├── lib/              # Persistence helpers, cloud sync client, and utilities
+│   ├── store/            # Zustand state store with Undo/Redo history
+│   ├── types/            # Shared TypeScript interfaces
+│   ├── utils/            # Lightweight client utilities (e.g., network check)
+│   ├── App.tsx           # Root application router and lifecycle shell
+│   └── main.tsx          # Entry point and production PWA service worker registration
+├── index.html            # Font loading and PWA/mobile metadata
+├── render.yaml           # Render deployment configuration for the Docker backend
+├── vercel.json           # Vercel deployment configuration for the frontend
+└── package.json          # Frontend dependencies and build scripts
 ```
 
-> **Note**: `vite.config.ts` sets `Cross-Origin-Opener-Policy: same-origin` and `Cross-Origin-Embedder-Policy: credentialless` so `FFmpeg.wasm` fallback compatibility works cleanly when needed.
+---
+
+## Roadmap & License
+
+### Upcoming Improvements
+- **Live Cloud Upload Progress Bar:** Byte-level MB/% transfer readout during Explore publishing.
+- **Speed Ramps & Curves:** Per-slot playback speed controls aligned to beat drops.
+- **One-Tap Beat Align:** Snap manually adjusted cuts onto the nearest detected beat marker.
+- **Multi-Track Audio Mixing:** Blend original clip audio with custom song tracks.
+- **Explore Search & Filters:** Filter community templates by BPM, duration, aspect ratio, and tags.
+
+### License & Acknowledgments
+Released under the **MIT License** *(add a `LICENSE` file if you wish to distribute formally)*.
+
+Built with open-source tooling including React, Vite, FastAPI, WebCodecs, `mp4-muxer`, FFmpeg.wasm, WaveSurfer.js, and Tesseract.js.
+
+> **Browser tip:** If you use an aggressive built-in Ad/Tracker Blocker with *Same Origin Blocking* enabled, allow `cutsync-psi.vercel.app` so direct uploads to Cloudinary and API sync aren't interrupted.

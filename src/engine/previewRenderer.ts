@@ -39,6 +39,7 @@ export class PreviewRenderer {
 
   private rafId: number | null = null;
   private lastWallMs = 0;
+  private lastUiSyncMs = 0;
   private prebufferedSlotId: string | null = null;
   private hasDrawnFrame = false;
 
@@ -149,7 +150,8 @@ export class PreviewRenderer {
           v.muted = true;
           v.playsInline = true;
           v.loop = true;
-          v.preload = 'auto';
+          // Use 'metadata' initially so multi-clip timelines don't exhaust mobile hardware decoders
+          v.preload = 'metadata';
           v.onloadeddata = () => {
             if (!this.isPlaying) {
               this.renderFrameAt(this.currentTime);
@@ -338,7 +340,12 @@ export class PreviewRenderer {
 
     this.prebufferNextSlot(activeSlot, nextTime);
     this.renderFrameAt(nextTime);
-    this.callbacks.onTimeUpdate(nextTime);
+
+    // Throttle React store / timeline / waveform updates to ~20 Hz so the 60fps canvas never stutters
+    if (nowMs - this.lastUiSyncMs >= 50) {
+      this.lastUiSyncMs = nowMs;
+      this.callbacks.onTimeUpdate(nextTime);
+    }
 
     this.rafId = requestAnimationFrame(this.loop);
   };
@@ -406,9 +413,9 @@ export class PreviewRenderer {
     if (slot.sourceType === 'photo') {
       const img = this.replacementImages.get(slot.id);
       if (img && img.complete && img.naturalWidth > 0) {
-        this.ctx.filter = filterCss;
+        if (filterCss !== 'none') this.ctx.filter = filterCss;
         drawSlotFrameToCanvas(this.ctx, img, img.naturalWidth, img.naturalHeight, w, h, effectiveSlot);
-        this.ctx.filter = 'none';
+        if (filterCss !== 'none') this.ctx.filter = 'none';
         drawSlotTransitionOverlay(this.ctx, slot, t, w, h);
         renderCaptionsToContext(this.ctx, this.captions, t, w, h, slot.sourceType);
         this.hasDrawnFrame = true;
@@ -421,9 +428,9 @@ export class PreviewRenderer {
     if (slot.sourceType === 'video') {
       const repV = this.replacementVideos.get(slot.id);
       if (repV && repV.readyState >= 2 && repV.videoWidth > 0) {
-        this.ctx.filter = filterCss;
+        if (filterCss !== 'none') this.ctx.filter = filterCss;
         drawSlotFrameToCanvas(this.ctx, repV, repV.videoWidth, repV.videoHeight, w, h, effectiveSlot);
-        this.ctx.filter = 'none';
+        if (filterCss !== 'none') this.ctx.filter = 'none';
         drawSlotTransitionOverlay(this.ctx, slot, t, w, h);
         renderCaptionsToContext(this.ctx, this.captions, t, w, h, slot.sourceType);
         this.hasDrawnFrame = true;
@@ -434,7 +441,7 @@ export class PreviewRenderer {
     }
 
     if (this.refVideo && this.refVideo.readyState >= 2 && this.refVideo.videoWidth > 0) {
-      this.ctx.filter = filterCss;
+      if (filterCss !== 'none') this.ctx.filter = filterCss;
       drawSlotFrameToCanvas(
         this.ctx,
         this.refVideo,
@@ -444,7 +451,7 @@ export class PreviewRenderer {
         h,
         effectiveSlot
       );
-      this.ctx.filter = 'none';
+      if (filterCss !== 'none') this.ctx.filter = 'none';
       drawSlotTransitionOverlay(this.ctx, slot, t, w, h);
       renderCaptionsToContext(this.ctx, this.captions, t, w, h, slot.sourceType);
       this.hasDrawnFrame = true;

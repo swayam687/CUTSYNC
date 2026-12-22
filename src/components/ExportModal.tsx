@@ -88,6 +88,7 @@ export function ExportModal({ open, onClose, onOpenExplore }: ExportModalProps) 
   const [progress, setProgress] = useState<ExportProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [outputBlob, setOutputBlob] = useState<Blob | null>(null);
+  const [exportElapsedSec, setExportElapsedSec] = useState(0);
   const [templateTitle, setTemplateTitle] = useState('');
   const [creatorName, setCreatorName] = useState('');
   const [consentChecked, setConsentChecked] = useState(false);
@@ -109,6 +110,17 @@ export function ExportModal({ open, onClose, onOpenExplore }: ExportModalProps) 
     mq.addEventListener('change', onChange);
     return () => mq.removeEventListener('change', onChange);
   }, []);
+
+  // Real wall-clock elapsed timer during export
+  useEffect(() => {
+    if (!isExporting) return;
+    const startMs = performance.now();
+    setExportElapsedSec(0);
+    const id = window.setInterval(() => {
+      setExportElapsedSec(Math.floor((performance.now() - startMs) / 1000));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [isExporting]);
 
   if (!open || !metadata || !referenceFile || !referenceUrl) return null;
 
@@ -458,12 +470,15 @@ export function ExportModal({ open, onClose, onOpenExplore }: ExportModalProps) 
               transition={{ duration: 0.16, ease: 'easeOut' }}
             />
           </div>
-          <div className="mt-2 flex items-center justify-between gap-2 text-[11px]">
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px]">
             <span className="truncate text-text-secondary">{progress.message}</span>
             <div className="flex shrink-0 items-center gap-2 font-mono tabular-nums">
+              <span className="text-text-muted" title="Actual elapsed time">
+                {Math.floor(exportElapsedSec / 60)}:{String(exportElapsedSec % 60).padStart(2, '0')}
+              </span>
               {progress.etaSeconds !== null && isExporting && (
-                <span className="inline-flex items-center gap-1 text-text-muted">
-                  <Clock className="h-3 w-3" />~{progress.etaSeconds}s
+                <span className="inline-flex items-center gap-1 text-text-muted" title="Estimated remaining from measured frame speed">
+                  <Clock className="h-3 w-3" />~{progress.etaSeconds}s left
                 </span>
               )}
               <span className="font-semibold text-[#C4B5FD]">

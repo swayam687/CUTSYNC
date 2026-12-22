@@ -78,12 +78,15 @@ export function WaveformTrack({
     };
   }, [audioUrl, hasAudio]);
 
-  // Sync WaveSurfer visual progress to master playhead without touching audio playback
+  // Sync WaveSurfer visual progress to master playhead without redundant seeks
   useEffect(() => {
     const ws = wsRef.current;
     if (!ws || !wsReady || duration <= 0) return;
     const progress = Math.max(0, Math.min(1, currentTime / duration));
-    ws.setTime(progress * (ws.getDuration() || duration));
+    const target = progress * (ws.getDuration() || duration);
+    if (Math.abs(ws.getCurrentTime() - target) >= 0.05) {
+      ws.setTime(target);
+    }
   }, [currentTime, duration, wsReady]);
 
   const safeDuration = Math.max(0.1, duration);

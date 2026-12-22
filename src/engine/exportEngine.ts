@@ -11,6 +11,7 @@ export interface ExportProgress {
   phase: 'preparing' | 'encoding' | 'muxing' | 'done';
   percent: number;
   etaSeconds: number | null;
+  elapsedSeconds?: number;
   message: string;
   engine: 'webcodecs' | 'ffmpeg';
 }
@@ -627,13 +628,14 @@ export async function exportTimelineToMp4(params: {
         const doneFrames = frameIdx + 1;
         const rate = doneFrames > 0 ? elapsedSec / doneFrames : 0;
         const remainingFrames = Math.max(0, totalFrames - doneFrames);
-        const etaSeconds = doneFrames >= 4 ? Math.ceil(rate * remainingFrames) : null;
+        const etaSeconds = doneFrames >= 12 ? Math.ceil(rate * remainingFrames) : null;
         const pct = 8 + Math.round((doneFrames / totalFrames) * 78);
 
         onProgress({
           phase: 'encoding',
           percent: pct,
           etaSeconds,
+          elapsedSeconds: Math.floor(elapsedSec),
           message: `Encoding frame ${doneFrames} / ${totalFrames}…`,
           engine: 'webcodecs',
         });
@@ -644,7 +646,8 @@ export async function exportTimelineToMp4(params: {
       onProgress({
         phase: 'muxing',
         percent: 88,
-        etaSeconds: 2,
+        etaSeconds: null,
+        elapsedSeconds: Math.floor((performance.now() - encodeStartMs) / 1000),
         message: 'Encoding AAC audio track…',
         engine: 'webcodecs',
       });
@@ -679,7 +682,8 @@ export async function exportTimelineToMp4(params: {
     onProgress({
       phase: 'muxing',
       percent: 96,
-      etaSeconds: 1,
+      etaSeconds: null,
+      elapsedSeconds: Math.floor((performance.now() - encodeStartMs) / 1000),
       message: 'Muxing faststart MP4…',
       engine: 'webcodecs',
     });
@@ -692,6 +696,7 @@ export async function exportTimelineToMp4(params: {
       phase: 'done',
       percent: 100,
       etaSeconds: 0,
+      elapsedSeconds: Math.floor((performance.now() - encodeStartMs) / 1000),
       message: 'Export complete!',
       engine: 'webcodecs',
     });

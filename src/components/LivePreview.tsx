@@ -92,7 +92,9 @@ export function LivePreview() {
   const duration = metadata?.duration ?? 0;
 
   const isCompactViewport = typeof window !== 'undefined' && window.innerWidth < 768;
-  const targetShortSide = isCompactViewport ? 720 : 1080;
+  // Keep preview crisp (~2x displayed box width) without burning 1080p per-frame CPU;
+  // final exports in exportEngine.ts still render at full 1080p / Studio Master!
+  const targetShortSide = isCompactViewport ? 540 : 720;
 
   const canvasW =
     exportOptions.aspect === '9:16'
