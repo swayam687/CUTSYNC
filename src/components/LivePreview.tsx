@@ -212,7 +212,7 @@ export function LivePreview() {
   return (
     <div className="flex h-full min-h-0 flex-col items-center justify-between gap-2.5">
       {/* Hidden synchronized master media elements */}
-      {referenceUrl && (
+      {referenceUrl && !metadata?.type?.startsWith('audio/') && (
         <video
           ref={refVideoRef}
           src={referenceUrl}

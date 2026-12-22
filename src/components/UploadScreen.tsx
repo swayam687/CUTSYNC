@@ -21,9 +21,11 @@ import {
   Link2,
   Loader2,
   ClipboardPaste,
+  Music2,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
+import { CreateFromSong } from '@/components/CreateFromSong';
 import { extractVideoMetadata } from '@/engine/videoMeta';
 import { checkNetworkQuality } from '@/utils/networkCheck';
 import {
@@ -93,6 +95,7 @@ export function UploadScreen({ onStartAnalysis }: UploadScreenProps) {
   const [reelUrl, setReelUrl] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
   const [showIgHelper, setShowIgHelper] = useState(false);
+  const [entryMode, setEntryMode] = useState<'reel' | 'song'>('reel');
 
   const apiBaseUrl =
     (import.meta.env?.VITE_API_URL as string | undefined)?.replace(/\/+$/, '') ||
@@ -294,7 +297,41 @@ export function UploadScreen({ onStartAnalysis }: UploadScreenProps) {
       />
 
       {!referenceFile || !metadata || !referenceUrl ? (
-        <div className="relative z-10 space-y-3.5">
+        <div className="relative z-10 space-y-4">
+          {/* Sleek Obsidian Segmented Mode Switcher */}
+          <div className="mx-auto grid w-full max-w-md grid-cols-2 gap-1 rounded-xl border border-white/10 bg-[#111114] p-1">
+            <button
+              type="button"
+              onClick={() => setEntryMode('reel')}
+              className={cn(
+                'flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors',
+                entryMode === 'reel'
+                  ? 'bg-[#7C3AED] text-white'
+                  : 'text-[#A1A1AA] hover:text-white'
+              )}
+            >
+              <Film className="h-3.5 w-3.5" />
+              Copy a Reel
+            </button>
+            <button
+              type="button"
+              onClick={() => setEntryMode('song')}
+              className={cn(
+                'flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors',
+                entryMode === 'song'
+                  ? 'bg-[#7C3AED] text-white'
+                  : 'text-[#A1A1AA] hover:text-white'
+              )}
+            >
+              <Music2 className="h-3.5 w-3.5" />
+              Create from Song
+            </button>
+          </div>
+
+          {entryMode === 'song' ? (
+            <CreateFromSong />
+          ) : (
+        <div className="space-y-3.5">
           {/* Active Paste Reel URL Hero Bar */}
           <form
             onSubmit={(e) => void handleFetchReelUrl(e)}
@@ -493,6 +530,8 @@ export function UploadScreen({ onStartAnalysis }: UploadScreenProps) {
               <Badge variant="default">Processed locally</Badge>
             </div>
           </div>
+        </div>
+          )}
         </div>
       ) : (
         /* Metadata Review + Playable Preview + Analyse Button */

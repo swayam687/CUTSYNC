@@ -475,7 +475,8 @@ export async function exportTimelineToMp4(params: {
     });
   }
 
-  const refVideo = await loadVideo(referenceUrl);
+  const isAudioOnlyReference = referenceFile.type.startsWith('audio/');
+  const refVideo = isAudioOnlyReference ? null : await loadVideo(referenceUrl);
   const replacementVideos = new Map<string, HTMLVideoElement>();
   const replacementImages = new Map<string, HTMLImageElement>();
   const tempUrls: string[] = [];
@@ -535,7 +536,7 @@ export async function exportTimelineToMp4(params: {
             : 0;
         await seekVideoExact(v, targetTime, isSlotStart);
         drawFrameToAnyContext(ctx, v, v.videoWidth, v.videoHeight, width, height, effectiveSlot);
-      } else {
+      } else if (refVideo) {
         await seekVideoExact(refVideo, t, isSlotStart);
         drawFrameToAnyContext(
           ctx,
@@ -546,6 +547,9 @@ export async function exportTimelineToMp4(params: {
           height,
           effectiveSlot
         );
+      } else {
+        ctx.fillStyle = '#09090B';
+        ctx.fillRect(0, 0, width, height);
       }
       ctx.filter = 'none';
 
@@ -647,9 +651,11 @@ export async function exportTimelineToMp4(params: {
 
     return new Blob([target.buffer], { type: 'video/mp4' });
   } finally {
-    refVideo.pause();
-    refVideo.removeAttribute('src');
-    refVideo.load();
+    if (refVideo) {
+      refVideo.pause();
+      refVideo.removeAttribute('src');
+      refVideo.load();
+    }
     for (const v of replacementVideos.values()) {
       v.pause();
       v.removeAttribute('src');

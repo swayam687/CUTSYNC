@@ -7,7 +7,7 @@ import tempfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
-from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+from urllib.parse import parse_qsl, quote, urlencode, urlparse, urlunparse
 
 import asyncpg
 import cloudinary
@@ -129,6 +129,7 @@ app.add_middleware(
     allow_credentials=False,
     allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "X-Admin-Secret"],
+    expose_headers=["X-Song-Title"],
 )
 
 
@@ -140,6 +141,24 @@ async def rate_limit_handler(_request: Request, _exc: RateLimitExceeded):
     )
 
 
+AUDIO_MAX_BYTES = 25 * 1024 * 1024  # 25 MB cap for audio extraction
+AUDIO_TIMEOUT_SEC = 20.0
+
+AUDIO_DOMAIN_ALLOWLIST = {
+    "open.spotify.com",
+    "spotify.com",
+    "instagram.com",
+    "www.instagram.com",
+    "youtube.com",
+    "www.youtube.com",
+    "m.youtube.com",
+    "youtu.be",
+    "tiktok.com",
+    "www.tiktok.com",
+    "vm.tiktok.com",
+}
+
+AUDIO_EXTENSIONS = (".mp3", ".wav", ".m4a", ".aac", ".ogg")
 MAX_BYTES = 50 * 1024 * 1024  # 50 MB hard limit
 MAX_DURATION_SEC = 60  # 60 second hard limit
 DOWNLOAD_TIMEOUT_SEC = 30.0
@@ -676,4 +695,209 @@ async def fetch_reel(request: Request, payload: FetchReelRequest):
         return JSONResponse(
             status_code=500,
             content={"error": f"Server error while fetching video: {exc}"},
+        )
+
+
+def _validate_audio_url(raw: str) -> tuple[str, str]:
+    """
+    Validates audio URL with SSRF protection (HTTPS only, blocks private/loopback IPs).
+    Returns (url, kind) where kind is 'spotify' | 'direct' | 'social'.
+    """
+    url = raw.strip()
+    parsed = urlparse(url)
+
+    if parsed.scheme.lower() != "https" or not parsed.hostname:
+        raise HTTPException(
+            status_code=400,
+            detail="Only valid https:// URLs are allowed.",
+        )
+
+    host = parsed.hostname.lower()
+    path_low = parsed.path.lower()
+    is_spotify = host in ("open.spotify.com", "spotify.com")
+    is_direct = path_low.endswith(AUDIO_EXTENSIONS)
+    is_social = host in AUDIO_DOMAIN_ALLOWLIST
+
+    if not (is_spotify or is_direct or is_social):
+        raise HTTPException(
+            status_code=400,
+            detail="Unsupported domain. Paste a Spotify, YouTube, Instagram, TikTok, or direct .mp3/.wav/.m4a URL.",
+        )
+
+    _assert_public_host(host)
+    if is_spotify:
+        return url, "spotify"
+    if is_direct:
+        return url, "direct"
+    return url, "social"
+
+
+async def _resolve_spotify_title(url: str) -> str:
+    oembed_url = f"https://open.spotify.com/oembed?url={quote(url, safe='')}"
+    headers = {"User-Agent": CHROME_UA}
+    async with httpx.AsyncClient(timeout=10.0, headers=headers, follow_redirects=True) as client:
+        resp = await client.get(oembed_url)
+        if resp.status_code >= 400:
+            raise HTTPException(
+                status_code=422,
+                detail="Could not resolve Spotify track metadata. Try uploading the MP3/M4A directly.",
+            )
+        data = resp.json()
+        title = str(data.get("title") or "").strip()
+        author = str(data.get("author_name") or "").strip()
+        if not title:
+            raise HTTPException(
+                status_code=422,
+                detail="Could not find track title on Spotify.",
+            )
+        return f"{title} {author}".strip() if author else title
+
+
+async def _download_direct_audio(url: str, dest_path: str) -> tuple[str, str]:
+    headers = {"User-Agent": CHROME_UA}
+    async with httpx.AsyncClient(
+        follow_redirects=False, timeout=AUDIO_TIMEOUT_SEC, headers=headers
+    ) as client:
+        current_url = url
+        for _ in range(4):
+            async with client.stream("GET", current_url) as resp:
+                if resp.status_code in (301, 302, 303, 307, 308):
+                    loc = resp.headers.get("location")
+                    if not loc:
+                        raise HTTPException(status_code=422, detail="Invalid redirect.")
+                    current_url, _ = _validate_audio_url(loc)
+                    continue
+                if resp.status_code >= 400:
+                    raise HTTPException(status_code=422, detail="Could not download audio URL.")
+
+                ctype = resp.headers.get("content-type", "").lower()
+                if not (ctype.startswith("audio/") or urlparse(current_url).path.lower().endswith(AUDIO_EXTENSIONS)):
+                    raise HTTPException(status_code=400, detail="URL did not return an audio file.")
+
+                clen = resp.headers.get("content-length")
+                if clen and int(clen) > AUDIO_MAX_BYTES:
+                    raise HTTPException(status_code=413, detail="Audio exceeds 25 MB limit.")
+
+                total = 0
+                with open(dest_path, "wb") as f:
+                    async for chunk in resp.aiter_bytes(chunk_size=65536):
+                        total += len(chunk)
+                        if total > AUDIO_MAX_BYTES:
+                            raise HTTPException(status_code=413, detail="Audio exceeds 25 MB limit.")
+                        f.write(chunk)
+                if total == 0:
+                    raise HTTPException(status_code=422, detail="Downloaded audio was empty.")
+
+                media_type = "audio/mpeg" if current_url.lower().endswith(".mp3") else "audio/mp4"
+                song_name = Path(urlparse(current_url).path).stem or "Direct Audio"
+                return media_type, song_name
+
+        raise HTTPException(status_code=422, detail="Too many redirects while fetching audio.")
+
+
+def _download_audio_with_ytdlp(query_or_url: str, dest_path: str) -> str:
+    ydl_opts: dict = {
+        "format": "bestaudio[ext=m4a]/bestaudio/best",
+        "outtmpl": dest_path,
+        "overwrites": True,
+        "noplaylist": True,
+        "max_filesize": AUDIO_MAX_BYTES,
+        "socket_timeout": 15,
+        "quiet": True,
+        "no_warnings": True,
+        "http_headers": {
+            "User-Agent": CHROME_UA,
+        },
+    }
+    if COOKIES_PATH.exists():
+        ydl_opts["cookiefile"] = str(COOKIES_PATH)
+    elif SECRET_COOKIES_PATH.exists():
+        ydl_opts["cookiefile"] = str(SECRET_COOKIES_PATH)
+
+    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+        info = ydl.extract_info(query_or_url, download=True)
+        if info and "entries" in info and info["entries"]:
+            info = info["entries"][0]
+        return str((info or {}).get("title") or "Song Track")
+
+
+@app.post("/api/fetch-audio")
+@limiter.limit("10/minute")
+async def fetch_audio(request: Request, payload: FetchReelRequest):
+    try:
+        url, kind = _validate_audio_url(payload.url)
+    except HTTPException as exc:
+        return JSONResponse(status_code=exc.status_code, content={"error": exc.detail})
+
+    tmp = tempfile.NamedTemporaryFile(suffix=".m4a", delete=False)
+    temp_path: Optional[str] = tmp.name
+    tmp.close()
+
+    try:
+        song_title = "Song Track"
+        media_type = "audio/mp4"
+
+        if kind == "direct":
+            media_type, song_title = await _download_direct_audio(url, temp_path)
+        elif kind == "spotify":
+            song_title = await _resolve_spotify_title(url)
+            search_query = f"ytsearch1:{song_title} official audio"
+            await asyncio.wait_for(
+                asyncio.to_thread(_download_audio_with_ytdlp, search_query, temp_path),
+                timeout=AUDIO_TIMEOUT_SEC,
+            )
+        else:
+            song_title = await asyncio.wait_for(
+                asyncio.to_thread(_download_audio_with_ytdlp, url, temp_path),
+                timeout=AUDIO_TIMEOUT_SEC,
+            )
+
+        if not os.path.exists(temp_path) or os.path.getsize(temp_path) == 0:
+            _cleanup_file(temp_path)
+            return JSONResponse(
+                status_code=422,
+                content={"error": "Could not extract audio from this link. Try uploading an MP3/M4A file directly."},
+            )
+
+        return FileResponse(
+            temp_path,
+            media_type=media_type,
+            filename="song.m4a" if media_type == "audio/mp4" else "song.mp3",
+            headers={"X-Song-Title": quote(song_title)},
+            background=BackgroundTask(_cleanup_file, temp_path),
+        )
+
+    except asyncio.TimeoutError:
+        if temp_path:
+            _cleanup_file(temp_path)
+        return JSONResponse(
+            status_code=422,
+            content={"error": "Audio extraction timed out (20s). Try uploading an MP3/M4A file directly."},
+        )
+
+    except HTTPException as exc:
+        if temp_path:
+            _cleanup_file(temp_path)
+        return JSONResponse(status_code=exc.status_code, content={"error": exc.detail})
+
+    except yt_dlp.utils.DownloadError as exc:
+        if temp_path:
+            _cleanup_file(temp_path)
+        low = str(exc).lower()
+        if "login" in low or "cookies" in low:
+            return JSONResponse(
+                status_code=422,
+                content={"error": "Platform requires login for this audio. Please upload an MP3/M4A file directly."},
+            )
+        return JSONResponse(
+            status_code=422,
+            content={"error": "Could not extract audio from this link. Try uploading an MP3/M4A file directly."},
+        )
+
+    except Exception as exc:
+        if temp_path:
+            _cleanup_file(temp_path)
+        return JSONResponse(
+            status_code=500,
+            content={"error": f"Server error while fetching audio: {exc}"},
         )
