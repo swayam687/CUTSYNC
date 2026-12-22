@@ -174,8 +174,15 @@ export class PreviewRenderer {
     const clamped = Math.max(0, Math.min(Math.max(0, this.duration - 0.005), time));
     this.currentTime = clamped;
 
-    if (this.refVideo && Math.abs(this.refVideo.currentTime - clamped) > 0.03) {
-      this.refVideo.currentTime = clamped;
+    const activeSlot = this.findSlotAt(clamped);
+    const refTargetTime =
+      activeSlot && activeSlot.sourceType === 'original' && activeSlot.sourceStartTime !== undefined
+        ? activeSlot.sourceStartTime + Math.max(0, clamped - activeSlot.startTime)
+        : clamped;
+
+    if (this.refVideo && Math.abs(this.refVideo.currentTime - refTargetTime) > 0.03) {
+      const maxRef = Number.isFinite(this.refVideo.duration) ? this.refVideo.duration : this.duration;
+      this.refVideo.currentTime = Math.min(Math.max(0, refTargetTime), Math.max(0, maxRef - 0.01));
     }
 
     if (this.masterAudio && this.useCustomAudio) {
@@ -188,7 +195,6 @@ export class PreviewRenderer {
       }
     }
 
-    const activeSlot = this.findSlotAt(clamped);
     if (activeSlot && activeSlot.sourceType === 'video') {
       const repV = this.replacementVideos.get(activeSlot.id);
       if (repV) {
@@ -296,12 +302,15 @@ export class PreviewRenderer {
     const activeSlot = this.findSlotAt(nextTime);
 
     // Keep reference video aligned if custom audio is master clock
-    if (
-      this.useCustomAudio &&
-      this.refVideo &&
-      Math.abs(this.refVideo.currentTime - nextTime) > 0.25
-    ) {
-      this.refVideo.currentTime = Math.min(nextTime, Math.max(0, this.duration - 0.02));
+    if (this.useCustomAudio && this.refVideo) {
+      const refTarget =
+        activeSlot && activeSlot.sourceType === 'original' && activeSlot.sourceStartTime !== undefined
+          ? activeSlot.sourceStartTime + Math.max(0, nextTime - activeSlot.startTime)
+          : nextTime;
+      const maxRef = Number.isFinite(this.refVideo.duration) ? this.refVideo.duration : this.duration;
+      if (Math.abs(this.refVideo.currentTime - refTarget) > 0.2) {
+        this.refVideo.currentTime = Math.min(Math.max(0, refTarget), Math.max(0, maxRef - 0.02));
+      }
     }
 
     // Drive active replacement video and pause inactive ones

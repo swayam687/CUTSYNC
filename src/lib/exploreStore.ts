@@ -56,12 +56,13 @@ function getApiBaseUrl(): string {
 
 /**
  * Packages the Before video, After MP4, and anonymized Template Blueprint.
- * Always saves locally to IndexedDB AND attempts to publish to the Neon/Cloudinary
- * backend at ${VITE_API_URL}/api/templates.
+ * Uploads to the shared Neon/Cloudinary backend FIRST so all devices see it.
+ * Falls back to local IndexedDB ONLY if the cloud upload fails, and returns
+ * the exact error message so the UI can explain why.
  */
 export async function publishToExplore(
   params: PublishExploreParams
-): Promise<{ record: ExploreTemplateRecord; syncedRemote: boolean }> {
+): Promise<{ record: ExploreTemplateRecord; syncedRemote: boolean; error?: string }> {
   const blueprint: ExploreTemplateRecord['blueprint'] = {
     slots: params.slots.map((s) => ({
       index: s.index,
@@ -93,9 +94,9 @@ export async function publishToExplore(
     blueprint,
   };
 
-  await saveExploreTemplate(record);
-
   let syncedRemote = false;
+  let errorMsg: string | undefined;
+
   try {
     const form = new FormData();
     form.append('title', record.title);
@@ -116,12 +117,79 @@ export async function publishToExplore(
       method: 'POST',
       body: form,
     });
-    syncedRemote = res.ok;
+    if (res.ok) {
+      syncedRemote = true;
+    } else {
+      try {
+        const errData = (await res.json()) as { detail?: string; error?: string };
+        errorMsg = errData.detail || errData.error || `Server error (${res.status})`;
+      } catch {
+        errorMsg = `Server error (${res.status})`;
+      }
+      console.warn('[CUTSYNC Explore] Cloud publish failed:', errorMsg);
+    }
   } catch (err) {
-    console.warn('[CUTSYNC Explore] Remote publish skipped (saved locally in IndexedDB):', err);
+    errorMsg =
+      err instanceof Error ? err.message : 'Network error — could not reach backend server.';
+    console.warn('[CUTSYNC Explore] Remote publish failed (saving locally in IndexedDB):', err);
   }
 
-  return { record, syncedRemote };
+  // Only keep a local IndexedDB copy when cloud sync failed (prevents duplicates!)
+  if (!syncedRemote) {
+    await saveExploreTemplate(record);
+  }
+
+  return { record, syncedRemote, error: errorMsg };
+}
+
+/**
+ * Retries uploading a previously Local-only template to the shared Cloud backend.
+ * On success, removes the duplicate local IndexedDB copy.
+ */
+export async function syncLocalTemplateToCloud(
+  record: ExploreTemplateRecord
+): Promise<{ synced: boolean; error?: string }> {
+  try {
+    const form = new FormData();
+    form.append('title', record.title);
+    form.append('creator_name', record.creator);
+    form.append('tags', record.aspect);
+    form.append(
+      'blueprint_json',
+      JSON.stringify({
+        duration: record.duration,
+        aspect: record.aspect,
+        ...record.blueprint,
+      })
+    );
+    const beforeExt = record.beforeBlob.type.startsWith('audio/') ? 'wav' : 'mp4';
+    form.append('before_video', record.beforeBlob, `before.${beforeExt}`);
+    form.append('after_video', record.afterBlob, 'after.mp4');
+
+    const res = await fetch(`${getApiBaseUrl()}/api/templates`, {
+      method: 'POST',
+      body: form,
+    });
+
+    if (!res.ok) {
+      let msg = `Server error (${res.status})`;
+      try {
+        const data = (await res.json()) as { detail?: string; error?: string };
+        msg = data.detail || data.error || msg;
+      } catch {
+        // keep default
+      }
+      return { synced: false, error: msg };
+    }
+
+    await deleteExploreTemplate(record.id);
+    return { synced: true };
+  } catch (err) {
+    return {
+      synced: false,
+      error: err instanceof Error ? err.message : 'Could not reach backend server.',
+    };
+  }
 }
 
 export async function listAllExploreTemplates(): Promise<UnifiedExploreTemplate[]> {

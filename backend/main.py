@@ -159,7 +159,7 @@ AUDIO_DOMAIN_ALLOWLIST = {
 }
 
 AUDIO_EXTENSIONS = (".mp3", ".wav", ".m4a", ".aac", ".ogg")
-MAX_BYTES = 50 * 1024 * 1024  # 50 MB hard limit
+MAX_BYTES = 95 * 1024 * 1024  # 95 MB limit (stays safely under Cloudinary 100 MB video cap)
 MAX_DURATION_SEC = 60  # 60 second hard limit
 DOWNLOAD_TIMEOUT_SEC = 30.0
 

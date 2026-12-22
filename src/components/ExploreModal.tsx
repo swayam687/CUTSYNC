@@ -8,6 +8,8 @@ import {
   Pause,
   Wand2,
   Cloud,
+  CloudUpload,
+  Loader2,
   HardDrive,
   Volume2,
   VolumeX,
@@ -19,6 +21,7 @@ import {
   deleteExploreTemplate,
   incrementRemoteTemplateUse,
   listAllExploreTemplates,
+  syncLocalTemplateToCloud,
   type ExploreTemplateRecord,
   type UnifiedExploreTemplate,
 } from '@/lib/exploreStore';
@@ -33,16 +36,39 @@ interface ExploreModalProps {
 export function ExploreModal({ open, onClose, onUseTemplate }: ExploreModalProps) {
   const [templates, setTemplates] = useState<UnifiedExploreTemplate[]>([]);
   const [loading, setLoading] = useState(false);
+  const [syncingId, setSyncingId] = useState<string | null>(null);
+
+  const reloadTemplates = async () => {
+    setLoading(true);
+    try {
+      const list = await listAllExploreTemplates();
+      setTemplates(list);
+    } finally {
+      setLoading(false);
+    }
+  };
 
   useEffect(() => {
     if (!open) return;
-    setLoading(true);
-    listAllExploreTemplates()
-      .then((list) => setTemplates(list))
-      .finally(() => setLoading(false));
+    void reloadTemplates();
   }, [open]);
 
   if (!open) return null;
+
+  const handleSyncLocal = async (record: ExploreTemplateRecord) => {
+    setSyncingId(record.id);
+    try {
+      const res = await syncLocalTemplateToCloud(record);
+      if (res.synced) {
+        toast.success(`"${record.title}" uploaded to Cloud — now visible on all devices!`);
+        await reloadTemplates();
+      } else {
+        toast.error(res.error || 'Could not upload template to Cloud.');
+      }
+    } finally {
+      setSyncingId(null);
+    }
+  };
 
   const handleDeleteLocal = async (id: string) => {
     await deleteExploreTemplate(id);
@@ -134,7 +160,11 @@ export function ExploreModal({ open, onClose, onUseTemplate }: ExploreModalProps
                 <ExploreTemplateCard
                   key={item.key}
                   item={item}
+                  isSyncing={item.kind === 'local' && syncingId === item.local.id}
                   onUse={() => void handleUseItem(item)}
+                  onSyncToCloud={
+                    item.kind === 'local' ? () => void handleSyncLocal(item.local) : undefined
+                  }
                   onDelete={
                     item.kind === 'local'
                       ? () => void handleDeleteLocal(item.local.id)
@@ -158,11 +188,15 @@ export function ExploreModal({ open, onClose, onUseTemplate }: ExploreModalProps
 
 function ExploreTemplateCard({
   item,
+  isSyncing,
   onUse,
+  onSyncToCloud,
   onDelete,
 }: {
   item: UnifiedExploreTemplate;
+  isSyncing?: boolean;
   onUse: () => void;
+  onSyncToCloud?: () => void;
   onDelete?: () => void;
 }) {
   const beforeRef = useRef<HTMLVideoElement>(null);
@@ -339,10 +373,26 @@ function ExploreTemplateCard({
                   </>
                 ) : (
                   <>
-                    <HardDrive className="h-2.5 w-2.5" /> Local
+                    <HardDrive className="h-2.5 w-2.5" /> Local only
                   </>
                 )}
               </Badge>
+              {onSyncToCloud && (
+                <button
+                  type="button"
+                  disabled={isSyncing}
+                  onClick={onSyncToCloud}
+                  className="inline-flex items-center gap-1 rounded border border-[#7C3AED]/40 bg-[#7C3AED]/15 px-1.5 py-0.5 text-[9px] font-medium text-[#C4B5FD] hover:bg-[#7C3AED]/25 disabled:opacity-50"
+                  title="Upload to Cloud so all devices can see it"
+                >
+                  {isSyncing ? (
+                    <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                  ) : (
+                    <CloudUpload className="h-2.5 w-2.5" />
+                  )}
+                  Sync
+                </button>
+              )}
               {onDelete && (
                 <button
                   type="button"

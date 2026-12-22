@@ -9,9 +9,11 @@ import {
   ZoomOut,
   RotateCcw,
   Type,
+  Scissors,
 } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { WaveformTrack } from '@/components/WaveformTrack';
+import { CutRangeModal } from '@/components/CutRangeModal';
 import { cn, formatDurationShort } from '@/lib/utils';
 import { useProjectStore } from '@/store/useProjectStore';
 
@@ -57,6 +59,7 @@ export function Timeline({ onCaptionSelect }: { onCaptionSelect?: () => void } =
   const [zoom, setZoom] = useState(1);
   const [draggingBoundary, setDraggingBoundary] = useState<number | null>(null);
   const [snapToBeat, setSnapToBeat] = useState(true);
+  const [cutRangeOpen, setCutRangeOpen] = useState(false);
 
   const duration = Math.max(0.1, metadata?.duration ?? 0.1);
 
@@ -199,6 +202,16 @@ export function Timeline({ onCaptionSelect }: { onCaptionSelect?: () => void } =
         </div>
 
         <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setCutRangeOpen(true)}
+            className="inline-flex items-center gap-1 rounded border border-red-500/30 bg-red-500/10 px-2 py-0.5 text-[10px] font-medium text-red-300 transition-colors hover:border-red-400/50 hover:bg-red-500/20 hover:text-red-200"
+            title="Delete a selected range or beat segment (with optional audio cut)"
+          >
+            <Scissors className="h-3 w-3" />
+            <span className="hidden sm:inline">Delete Part</span>
+            <span className="sm:hidden">Cut</span>
+          </button>
           <button
             type="button"
             onClick={() => setSnapToBeat((v) => !v)}
@@ -488,6 +501,7 @@ export function Timeline({ onCaptionSelect }: { onCaptionSelect?: () => void } =
           </div>
         </div>
       </div>
+      <CutRangeModal open={cutRangeOpen} onClose={() => setCutRangeOpen(false)} />
     </section>
   );
 }

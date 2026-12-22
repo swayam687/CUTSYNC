@@ -133,13 +133,15 @@ export function ExportModal({ open, onClose, onOpenExplore }: ExportModalProps) 
 
       // If user remixed an official template without an After video yet, upgrade it in place!
       try {
-        let message = 'Exported & added to Explore Templates (Local)!';
+        let message = 'Exported & published to Explore for all devices!';
+        let cloudFailedReason: string | undefined;
+
         if (activeRemoteTemplateId !== null) {
           const upgraded = await attachAfterVideoToTemplate(activeRemoteTemplateId, blob);
           if (upgraded.updated) {
-            message = 'Exported & featured side-by-side in Explore!';
+            message = 'Exported & featured side-by-side in Explore for all devices!';
           } else {
-            const { syncedRemote } = await publishToExplore({
+            const { syncedRemote, error: syncErr } = await publishToExplore({
               title: templateTitle.trim() || projectName || 'My CUTSYNC Edit',
               creator: creatorName.trim() || 'Creator',
               duration: metadata.duration,
@@ -151,11 +153,12 @@ export function ExportModal({ open, onClose, onOpenExplore }: ExportModalProps) 
               captions,
             });
             message = syncedRemote
-              ? 'Exported & published to Explore (Cloud)!'
-              : 'Exported & added to Explore Templates (Local)!';
+              ? 'Exported & published to Explore for all devices!'
+              : 'Exported & saved locally (cloud sync failed)';
+            cloudFailedReason = syncedRemote ? undefined : syncErr;
           }
         } else {
-          const { syncedRemote } = await publishToExplore({
+          const { syncedRemote, error: syncErr } = await publishToExplore({
             title: templateTitle.trim() || projectName || 'My CUTSYNC Edit',
             creator: creatorName.trim() || 'Creator',
             duration: metadata.duration,
@@ -167,20 +170,37 @@ export function ExportModal({ open, onClose, onOpenExplore }: ExportModalProps) 
             captions,
           });
           message = syncedRemote
-            ? 'Exported & published to Explore (Cloud)!'
-            : 'Exported & added to Explore Templates (Local)!';
+            ? 'Exported & published to Explore for all devices!'
+            : 'Exported & saved locally (cloud sync failed)';
+          cloudFailedReason = syncedRemote ? undefined : syncErr;
         }
-        toast.success(message, {
-          action: onOpenExplore
-            ? {
-                label: 'View in Explore',
-                onClick: () => {
-                  onClose();
-                  onOpenExplore();
-                },
-              }
-            : undefined,
-        });
+
+        if (cloudFailedReason) {
+          toast.warning(message, {
+            description: `${cloudFailedReason}. Open Explore to retry uploading to Cloud.`,
+            action: onOpenExplore
+              ? {
+                  label: 'Open Explore',
+                  onClick: () => {
+                    onClose();
+                    onOpenExplore();
+                  },
+                }
+              : undefined,
+          });
+        } else {
+          toast.success(message, {
+            action: onOpenExplore
+              ? {
+                  label: 'View in Explore',
+                  onClick: () => {
+                    onClose();
+                    onOpenExplore();
+                  },
+                }
+              : undefined,
+          });
+        }
       } catch {
         toast.success(`MP4 exported (${formatBytes(blob.size)})`);
       }

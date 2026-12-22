@@ -35,6 +35,7 @@ export interface TimelineSlot {
   panY: number; // -1 to 1
   zoom: number; // 1 to 3
   trimOffset: number; // start point inside replacement video
+  sourceStartTime?: number; // original reference video start time after ripple delete
   shortClipMode?: 'freeze' | 'loop'; // behavior when replacement video is shorter than slot
   transitionIn?: SlotTransitionIn;
   transitionOut?: SlotTransitionOut;

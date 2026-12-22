@@ -113,6 +113,11 @@ interface ProjectStore {
   moveCutBoundary: (boundaryIndex: number, nextTime: number, pushHistory?: boolean) => void;
   splitSlotAtTime: (time: number, rightThumbnailUrl?: string) => string | null;
   mergeSlotWithPrevious: (slotId: string) => void;
+  deleteRange: (
+    startTime: number,
+    endTime: number,
+    opts?: { cutAudio?: boolean; nextAudioFile?: File; nextAudioUrl?: string }
+  ) => boolean;
   snapshotHistory: () => void;
 
   addMediaLibraryAssets: (assets: MediaAsset[]) => void;
@@ -584,6 +589,160 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       historyPast: [...prev.historyPast.slice(-(MAX_HISTORY - 1)), { slots: prev.slots, captions: prev.captions }],
       historyFuture: [],
     });
+  },
+
+  deleteRange: (rawStart, rawEnd, opts) => {
+    const prev = get();
+    const totalDuration =
+      prev.slots.length > 0
+        ? prev.slots[prev.slots.length - 1].endTime
+        : prev.metadata?.duration ?? 0;
+    if (totalDuration <= 0.4) return false;
+
+    const startTime = Number(clamp(Math.min(rawStart, rawEnd), 0, totalDuration).toFixed(3));
+    const endTime = Number(clamp(Math.max(rawStart, rawEnd), 0, totalDuration).toFixed(3));
+    const removed = Number((endTime - startTime).toFixed(3));
+    if (removed < 0.1 || totalDuration - removed < 0.25) return false;
+
+    const cutAudio = opts?.cutAudio ?? true;
+
+    if (!cutAudio) {
+      const kept = prev.slots.filter(
+        (s) => !(s.startTime >= startTime - 0.02 && s.endTime <= endTime + 0.02)
+      );
+      if (kept.length === 0 || kept.length === prev.slots.length) return false;
+
+      const stitched: TimelineSlot[] = kept.map((s, i) => {
+        const nextStart = i === 0 ? 0 : kept[i - 1].endTime;
+        const nextEnd = i === kept.length - 1 ? totalDuration : s.endTime;
+        return {
+          ...s,
+          index: i,
+          startTime: Number(nextStart.toFixed(3)),
+          endTime: Number(nextEnd.toFixed(3)),
+          duration: Math.max(0.1, Number((nextEnd - nextStart).toFixed(3))),
+        };
+      });
+
+      set({
+        slots: stitched,
+        selectedSlotId: stitched[0]?.id ?? null,
+        historyPast: [
+          ...prev.historyPast.slice(-(MAX_HISTORY - 1)),
+          { slots: prev.slots, captions: prev.captions },
+        ],
+        historyFuture: [],
+      });
+      return true;
+    }
+
+    // Ripple delete: trim/remove slots overlapping [startTime, endTime] and shift later slots left
+    const nextSlots: TimelineSlot[] = [];
+    for (const slot of prev.slots) {
+      const origSourceStart = slot.sourceStartTime ?? slot.startTime;
+
+      if (slot.endTime <= startTime + 0.005) {
+        nextSlots.push({ ...slot, sourceStartTime: origSourceStart });
+      } else if (slot.startTime >= endTime - 0.005) {
+        const newStart = Math.max(0, Number((slot.startTime - removed).toFixed(3)));
+        const newEnd = Math.max(newStart + 0.05, Number((slot.endTime - removed).toFixed(3)));
+        nextSlots.push({
+          ...slot,
+          startTime: newStart,
+          endTime: newEnd,
+          duration: Number((newEnd - newStart).toFixed(3)),
+          sourceStartTime: origSourceStart,
+        });
+      } else {
+        if (slot.startTime < startTime - 0.05) {
+          const headEnd = Number(startTime.toFixed(3));
+          nextSlots.push({
+            ...slot,
+            endTime: headEnd,
+            duration: Number((headEnd - slot.startTime).toFixed(3)),
+            sourceStartTime: origSourceStart,
+          });
+        }
+        if (slot.endTime > endTime + 0.05) {
+          const tailOffset = Number((endTime - slot.startTime).toFixed(3));
+          const newStart = Number(startTime.toFixed(3));
+          const newEnd = Number((slot.endTime - removed).toFixed(3));
+          const tailId = slot.startTime < startTime - 0.05 ? createId('slot') : slot.id;
+          nextSlots.push({
+            ...slot,
+            id: tailId,
+            startTime: newStart,
+            endTime: newEnd,
+            duration: Math.max(0.05, Number((newEnd - newStart).toFixed(3))),
+            sourceStartTime: Number((origSourceStart + tailOffset).toFixed(3)),
+            trimOffset:
+              slot.sourceType === 'video'
+                ? Number((slot.trimOffset + tailOffset).toFixed(3))
+                : slot.trimOffset,
+          });
+        }
+      }
+    }
+
+    if (nextSlots.length === 0) return false;
+
+    const normalizedSlots = nextSlots.map((s, i) => ({ ...s, index: i }));
+    const nextDuration = normalizedSlots[normalizedSlots.length - 1].endTime;
+
+    const nextBeatsList = prev.beats.beats
+      .filter((b) => b < startTime || b > endTime)
+      .map((b) => (b > endTime ? Number((b - removed).toFixed(3)) : b));
+
+    const nextCaptions: CaptionItem[] = [];
+    for (const c of prev.captions) {
+      if (c.endTime <= startTime) {
+        nextCaptions.push(c);
+      } else if (c.startTime >= endTime) {
+        nextCaptions.push({
+          ...c,
+          startTime: Math.max(0, Number((c.startTime - removed).toFixed(3))),
+          endTime: Math.max(0.1, Number((c.endTime - removed).toFixed(3))),
+        });
+      } else {
+        const s = Math.min(c.startTime, startTime);
+        const e = c.endTime > endTime ? c.endTime - removed : startTime;
+        if (e - s >= 0.15) {
+          nextCaptions.push({
+            ...c,
+            startTime: Number(s.toFixed(3)),
+            endTime: Number(e.toFixed(3)),
+          });
+        }
+      }
+    }
+
+    set({
+      slots: normalizedSlots,
+      captions: nextCaptions,
+      beats: {
+        ...prev.beats,
+        beats: nextBeatsList,
+        ...(opts?.nextAudioFile ? { source: 'custom' as const } : {}),
+      },
+      metadata: prev.metadata
+        ? { ...prev.metadata, duration: nextDuration }
+        : prev.metadata,
+      ...(opts?.nextAudioFile && opts?.nextAudioUrl
+        ? {
+            customAudioFile: opts.nextAudioFile,
+            customAudioUrl: opts.nextAudioUrl,
+          }
+        : {}),
+      selectedSlotId: normalizedSlots[0]?.id ?? null,
+      currentTime: Math.min(prev.currentTime, Math.max(0, nextDuration - 0.05)),
+      historyPast: [
+        ...prev.historyPast.slice(-(MAX_HISTORY - 1)),
+        { slots: prev.slots, captions: prev.captions },
+      ],
+      historyFuture: [],
+    });
+
+    return true;
   },
 
   addMediaLibraryAssets: (assets) =>

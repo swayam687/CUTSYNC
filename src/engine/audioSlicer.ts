@@ -54,21 +54,15 @@ export async function decodeAudioFile(file: File): Promise<AudioBuffer> {
 }
 
 /**
- * Slices [startSec, endSec] from an AudioBuffer into a downloadable/playable PCM WAV File
- * entirely in the browser with zero external libraries.
+ * Encodes a list of Float32Array channel slices into a 16-bit PCM WAV File.
  */
-export function sliceAudioBufferToWavFile(
-  buffer: AudioBuffer,
-  startSec: number,
-  endSec: number,
-  fileName = 'trimmed-song.wav'
+function encodeChannelsToWavFile(
+  channels: Float32Array[],
+  sampleRate: number,
+  frameCount: number,
+  fileName: string
 ): File {
-  const sampleRate = buffer.sampleRate;
-  const numChannels = Math.min(2, buffer.numberOfChannels);
-  const startSample = clamp(Math.floor(startSec * sampleRate), 0, buffer.length - 1);
-  const endSample = clamp(Math.ceil(endSec * sampleRate), startSample + 1, buffer.length);
-  const frameCount = endSample - startSample;
-
+  const numChannels = channels.length;
   const bytesPerSample = 2; // 16-bit PCM
   const blockAlign = numChannels * bytesPerSample;
   const dataSize = frameCount * blockAlign;
@@ -85,31 +79,84 @@ export function sliceAudioBufferToWavFile(
   view.setUint32(4, 36 + dataSize, true);
   writeStr(8, 'WAVE');
   writeStr(12, 'fmt ');
-  view.setUint32(16, 16, true); // PCM chunk size
-  view.setUint16(20, 1, true); // PCM format
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
   view.setUint16(22, numChannels, true);
   view.setUint32(24, sampleRate, true);
   view.setUint32(28, sampleRate * blockAlign, true);
   view.setUint16(32, blockAlign, true);
-  view.setUint16(34, 16, true); // bits per sample
+  view.setUint16(34, 16, true);
   writeStr(36, 'data');
   view.setUint32(40, dataSize, true);
-
-  const channels: Float32Array[] = [];
-  for (let ch = 0; ch < numChannels; ch++) {
-    channels.push(buffer.getChannelData(ch));
-  }
 
   let offset = 44;
   for (let i = 0; i < frameCount; i++) {
     for (let ch = 0; ch < numChannels; ch++) {
-      const s = clamp(channels[ch][startSample + i], -1, 1);
+      const s = clamp(channels[ch][i], -1, 1);
       view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7fff, true);
       offset += 2;
     }
   }
 
   return new File([arrayBuffer], fileName, { type: 'audio/wav' });
+}
+
+/**
+ * Slices [startSec, endSec] from an AudioBuffer into a downloadable/playable PCM WAV File
+ * entirely in the browser with zero external libraries.
+ */
+export function sliceAudioBufferToWavFile(
+  buffer: AudioBuffer,
+  startSec: number,
+  endSec: number,
+  fileName = 'trimmed-song.wav'
+): File {
+  const sampleRate = buffer.sampleRate;
+  const numChannels = Math.min(2, buffer.numberOfChannels);
+  const startSample = clamp(Math.floor(startSec * sampleRate), 0, buffer.length - 1);
+  const endSample = clamp(Math.ceil(endSec * sampleRate), startSample + 1, buffer.length);
+  const frameCount = endSample - startSample;
+
+  const sliced: Float32Array[] = [];
+  for (let ch = 0; ch < numChannels; ch++) {
+    sliced.push(buffer.getChannelData(ch).subarray(startSample, endSample));
+  }
+
+  return encodeChannelsToWavFile(sliced, sampleRate, frameCount, fileName);
+}
+
+/**
+ * Removes [removeStartSec, removeEndSec] from an AudioBuffer by splicing
+ * [0, removeStart) directly into [removeEnd, end) and encoding to PCM WAV.
+ */
+export function removeAudioRangeToWavFile(
+  buffer: AudioBuffer,
+  removeStartSec: number,
+  removeEndSec: number,
+  fileName = 'edited-audio.wav'
+): File {
+  const sampleRate = buffer.sampleRate;
+  const numChannels = Math.min(2, buffer.numberOfChannels);
+  const startSample = clamp(Math.floor(removeStartSec * sampleRate), 0, buffer.length);
+  const endSample = clamp(Math.ceil(removeEndSec * sampleRate), startSample, buffer.length);
+  const firstLen = startSample;
+  const secondLen = Math.max(0, buffer.length - endSample);
+  const totalLen = Math.max(1, firstLen + secondLen);
+
+  const spliced: Float32Array[] = [];
+  for (let ch = 0; ch < numChannels; ch++) {
+    const src = buffer.getChannelData(ch);
+    const out = new Float32Array(totalLen);
+    if (firstLen > 0) {
+      out.set(src.subarray(0, firstLen), 0);
+    }
+    if (secondLen > 0) {
+      out.set(src.subarray(endSample, buffer.length), firstLen);
+    }
+    spliced.push(out);
+  }
+
+  return encodeChannelsToWavFile(spliced, sampleRate, totalLen, fileName);
 }
 
 /**

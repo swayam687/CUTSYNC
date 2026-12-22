@@ -537,7 +537,11 @@ export async function exportTimelineToMp4(params: {
         await seekVideoExact(v, targetTime, isSlotStart);
         drawFrameToAnyContext(ctx, v, v.videoWidth, v.videoHeight, width, height, effectiveSlot);
       } else if (refVideo) {
-        await seekVideoExact(refVideo, t, isSlotStart);
+        const refTime =
+          slot.sourceStartTime !== undefined
+            ? slot.sourceStartTime + Math.max(0, t - slot.startTime)
+            : t;
+        await seekVideoExact(refVideo, refTime, isSlotStart);
         drawFrameToAnyContext(
           ctx,
           refVideo,
@@ -762,8 +766,9 @@ async function exportWithFfmpegFallback(params: {
       );
       nextInputIdx += 1;
     } else {
-      const start = Math.max(0, slot.startTime).toFixed(3);
-      const end = Math.max(slot.startTime + 0.1, slot.endTime).toFixed(3);
+      const baseStart = slot.sourceStartTime ?? slot.startTime;
+      const start = Math.max(0, baseStart).toFixed(3);
+      const end = Math.max(baseStart + 0.1, baseStart + slot.duration).toFixed(3);
       filterParts.push(
         `[0:v]trim=start=${start}:end=${end},setpts=PTS-STARTPTS,${fitFilter},fps=${options.fps},setsar=1,format=yuv420p[${outLabel}]`
       );
