@@ -130,9 +130,9 @@ export function ExportModal({ open, onClose, onOpenExplore }: ExportModalProps) 
       setOutputBlob(blob);
       triggerMp4Download(blob, projectName);
 
-      // Auto-publish Before & After + anonymized blueprint to Explore (IndexedDB)
+      // Auto-publish Before & After + anonymized blueprint to Explore (Neon Cloud + IndexedDB)
       try {
-        await publishToExplore({
+        const { syncedRemote } = await publishToExplore({
           title: templateTitle.trim() || projectName || 'My CUTSYNC Edit',
           creator: creatorName.trim() || 'Creator',
           duration: metadata.duration,
@@ -143,17 +143,22 @@ export function ExportModal({ open, onClose, onOpenExplore }: ExportModalProps) 
           beats,
           captions,
         });
-        toast.success('Exported & added to Explore Templates!', {
-          action: onOpenExplore
-            ? {
-                label: 'View in Explore',
-                onClick: () => {
-                  onClose();
-                  onOpenExplore();
-                },
-              }
-            : undefined,
-        });
+        toast.success(
+          syncedRemote
+            ? 'Exported & published to Explore (Cloud)!'
+            : 'Exported & added to Explore Templates (Local)!',
+          {
+            action: onOpenExplore
+              ? {
+                  label: 'View in Explore',
+                  onClick: () => {
+                    onClose();
+                    onOpenExplore();
+                  },
+                }
+              : undefined,
+          }
+        );
       } catch {
         toast.success(`MP4 exported (${formatBytes(blob.size)})`);
       }

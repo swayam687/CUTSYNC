@@ -1,12 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
-import { X, Compass, Trash2, Sparkles, Play, Pause, Wand2 } from 'lucide-react';
+import { X, Compass, Trash2, Sparkles, Play, Pause, Wand2, Cloud, HardDrive } from 'lucide-react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
   deleteExploreTemplate,
-  listExploreTemplates,
+  incrementRemoteTemplateUse,
+  listAllExploreTemplates,
   type ExploreTemplateRecord,
+  type UnifiedExploreTemplate,
 } from '@/lib/exploreStore';
 import { formatDurationShort } from '@/lib/utils';
 
@@ -17,23 +19,63 @@ interface ExploreModalProps {
 }
 
 export function ExploreModal({ open, onClose, onUseTemplate }: ExploreModalProps) {
-  const [templates, setTemplates] = useState<ExploreTemplateRecord[]>([]);
+  const [templates, setTemplates] = useState<UnifiedExploreTemplate[]>([]);
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     setLoading(true);
-    listExploreTemplates()
+    listAllExploreTemplates()
       .then((list) => setTemplates(list))
       .finally(() => setLoading(false));
   }, [open]);
 
   if (!open) return null;
 
-  const handleDelete = async (id: string) => {
+  const handleDeleteLocal = async (id: string) => {
     await deleteExploreTemplate(id);
-    setTemplates((prev) => prev.filter((t) => t.id !== id));
-    toast.message('Removed template from Explore');
+    setTemplates((prev) => prev.filter((t) => !(t.kind === 'local' && t.local.id === id)));
+    toast.message('Removed local template from Explore');
+  };
+
+  const handleUseItem = async (item: UnifiedExploreTemplate) => {
+    if (item.kind === 'local') {
+      onUseTemplate(item.local);
+      onClose();
+      toast.success(`Loaded "${item.local.title}" — ready to swap media!`);
+      return;
+    }
+
+    try {
+      const resp = await fetch(item.remote.before_video_url);
+      if (!resp.ok) throw new Error('Could not load template video');
+      const beforeBlob = await resp.blob();
+      void incrementRemoteTemplateUse(item.remote.id);
+
+      const slots = item.parsedBlueprint.slots;
+      const inferredDuration =
+        slots.length > 0 ? slots[slots.length - 1].endTime : 10;
+
+      const record: ExploreTemplateRecord = {
+        id: `remote_${item.remote.id}`,
+        title: item.remote.title,
+        creator: item.remote.creator_name || 'Creator',
+        createdAt: item.remote.created_at ? Date.parse(item.remote.created_at) : Date.now(),
+        duration: inferredDuration,
+        bpm: item.parsedBlueprint.beats.bpm,
+        slotCount: slots.length,
+        captionCount: item.parsedBlueprint.captions.length,
+        aspect: item.remote.tags || '9:16',
+        beforeBlob,
+        afterBlob: beforeBlob,
+        blueprint: item.parsedBlueprint,
+      };
+      onUseTemplate(record);
+      onClose();
+      toast.success(`Loaded "${record.title}" — ready to swap media!`);
+    } catch {
+      toast.error('Could not download template video from cloud.');
+    }
   };
 
   return (
@@ -48,7 +90,7 @@ export function ExploreModal({ open, onClose, onUseTemplate }: ExploreModalProps
             <div>
               <h2 className="text-sm font-semibold text-text-primary">Explore Templates</h2>
               <p className="text-[11px] text-text-secondary">
-                Side-by-side Before &amp; After edits stored locally in IndexedDB
+                Side-by-side Before &amp; After edits (Neon Cloud + Local IndexedDB)
               </p>
             </div>
           </div>
@@ -78,16 +120,16 @@ export function ExploreModal({ open, onClose, onUseTemplate }: ExploreModalProps
             </div>
           ) : (
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              {templates.map((tpl) => (
+              {templates.map((item) => (
                 <ExploreTemplateCard
-                  key={tpl.id}
-                  template={tpl}
-                  onUse={() => {
-                    onUseTemplate(tpl);
-                    onClose();
-                    toast.success(`Loaded "${tpl.title}" — ready to swap media!`);
-                  }}
-                  onDelete={() => void handleDelete(tpl.id)}
+                  key={item.key}
+                  item={item}
+                  onUse={() => void handleUseItem(item)}
+                  onDelete={
+                    item.kind === 'local'
+                      ? () => void handleDeleteLocal(item.local.id)
+                      : undefined
+                  }
                 />
               ))}
             </div>
@@ -105,13 +147,13 @@ export function ExploreModal({ open, onClose, onUseTemplate }: ExploreModalProps
 }
 
 function ExploreTemplateCard({
-  template,
+  item,
   onUse,
   onDelete,
 }: {
-  template: ExploreTemplateRecord;
+  item: UnifiedExploreTemplate;
   onUse: () => void;
-  onDelete: () => void;
+  onDelete?: () => void;
 }) {
   const beforeRef = useRef<HTMLVideoElement>(null);
   const afterRef = useRef<HTMLVideoElement>(null);
@@ -120,17 +162,21 @@ function ExploreTemplateCard({
   const [playing, setPlaying] = useState(true);
 
   useEffect(() => {
-    const bUrl = URL.createObjectURL(template.beforeBlob);
-    const aUrl = URL.createObjectURL(template.afterBlob);
+    if (item.kind === 'remote') {
+      setBeforeUrl(item.remote.before_video_url);
+      setAfterUrl(item.remote.after_video_url || item.remote.before_video_url);
+      return;
+    }
+    const bUrl = URL.createObjectURL(item.local.beforeBlob);
+    const aUrl = URL.createObjectURL(item.local.afterBlob);
     setBeforeUrl(bUrl);
     setAfterUrl(aUrl);
     return () => {
       URL.revokeObjectURL(bUrl);
       URL.revokeObjectURL(aUrl);
     };
-  }, [template.beforeBlob, template.afterBlob]);
+  }, [item]);
 
-  // Keep Before & After videos synchronized
   const togglePlay = () => {
     const b = beforeRef.current;
     const a = afterRef.current;
@@ -147,9 +193,21 @@ function ExploreTemplateCard({
     }
   };
 
+  const title = item.kind === 'local' ? item.local.title : item.remote.title;
+  const creator = item.kind === 'local' ? item.local.creator : item.remote.creator_name || 'Creator';
+  const slots = item.kind === 'local' ? item.local.blueprint.slots : item.parsedBlueprint.slots;
+  const bpm = item.kind === 'local' ? item.local.bpm : item.parsedBlueprint.beats.bpm;
+  const captionCount =
+    item.kind === 'local' ? item.local.captionCount : item.parsedBlueprint.captions.length;
+  const duration =
+    item.kind === 'local'
+      ? item.local.duration
+      : slots.length > 0
+      ? slots[slots.length - 1].endTime
+      : 0;
+
   return (
     <div className="flex flex-col overflow-hidden rounded-xl border border-white/10 bg-[#09090B]">
-      {/* Side-by-Side Before (left) & After (right) synced video preview */}
       <div
         onClick={togglePlay}
         className="relative grid cursor-pointer grid-cols-2 gap-px bg-white/10"
@@ -207,41 +265,55 @@ function ExploreTemplateCard({
         </button>
       </div>
 
-      {/* Info + Use Template button */}
       <div className="flex flex-1 flex-col justify-between gap-3 p-3.5">
         <div>
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
-              <h3 className="truncate text-sm font-semibold text-text-primary">
-                {template.title}
-              </h3>
-              <p className="text-[11px] text-text-muted">by {template.creator}</p>
+              <h3 className="truncate text-sm font-semibold text-text-primary">{title}</h3>
+              <p className="text-[11px] text-text-muted">by {creator}</p>
             </div>
-            <button
-              type="button"
-              onClick={onDelete}
-              className="rounded p-1 text-text-muted hover:bg-panel-hover hover:text-red-300"
-              title="Remove template"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-            </button>
+            <div className="flex shrink-0 items-center gap-1">
+              <Badge variant={item.kind === 'remote' ? 'default' : 'neutral'} className="px-1.5 py-0.5 text-[9px]">
+                {item.kind === 'remote' ? (
+                  <>
+                    <Cloud className="h-2.5 w-2.5" /> Cloud
+                  </>
+                ) : (
+                  <>
+                    <HardDrive className="h-2.5 w-2.5" /> Local
+                  </>
+                )}
+              </Badge>
+              {onDelete && (
+                <button
+                  type="button"
+                  onClick={onDelete}
+                  className="rounded p-1 text-text-muted hover:bg-panel-hover hover:text-red-300"
+                  title="Remove local template"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-            <Badge variant="neutral" className="tabular-nums">
-              {formatDurationShort(template.duration)}
-            </Badge>
-            <Badge variant="neutral" className="tabular-nums">
-              {template.slotCount} slots
-            </Badge>
-            {template.bpm > 0 && (
-              <Badge variant="default" className="tabular-nums">
-                {template.bpm} BPM
+            {duration > 0 && (
+              <Badge variant="neutral" className="tabular-nums">
+                {formatDurationShort(duration)}
               </Badge>
             )}
-            {template.captionCount > 0 && (
+            <Badge variant="neutral" className="tabular-nums">
+              {slots.length} slots
+            </Badge>
+            {bpm > 0 && (
+              <Badge variant="default" className="tabular-nums">
+                {bpm} BPM
+              </Badge>
+            )}
+            {captionCount > 0 && (
               <Badge variant="success" className="tabular-nums">
-                {template.captionCount} captions
+                {captionCount} captions
               </Badge>
             )}
           </div>
