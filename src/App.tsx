@@ -74,11 +74,13 @@ export default function App() {
   // Auto-sync any Local-only Explore templates on load & when network reconnects
   useEffect(() => {
     const runSync = () => {
-      void autoSyncPendingLocalTemplates().then((count) => {
-        if (count > 0) {
+      void autoSyncPendingLocalTemplates().then(({ syncedCount, failedCount, lastError }) => {
+        if (syncedCount > 0) {
           toast.success(
-            `Synced ${count} pending template${count === 1 ? '' : 's'} to Explore Cloud!`
+            `Synced ${syncedCount} pending template${syncedCount === 1 ? '' : 's'} to Explore Cloud!`
           );
+        } else if (failedCount > 0 && lastError) {
+          toast.error(`Cloud sync failed: ${lastError}`);
         }
       });
     };

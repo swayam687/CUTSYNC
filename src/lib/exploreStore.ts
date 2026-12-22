@@ -56,24 +56,33 @@ function getApiBaseUrl(): string {
 
 /**
  * Retries a fetch request on transient network drops (ERR_NETWORK_CHANGED,
- * ERR_INTERNET_DISCONNECTED) or Render cold-start 502/503/504 responses.
+ * ERR_INTERNET_DISCONNECTED) or Render cold-start 502/503/504 responses,
+ * with a hard timeout per attempt so buttons never spin forever.
  */
 async function fetchWithRetry(
   url: string,
   init: RequestInit,
-  attempts = 3
+  attempts = 2,
+  timeoutMs = 75_000
 ): Promise<Response> {
   let lastErr: unknown;
   for (let attempt = 1; attempt <= attempts; attempt++) {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), timeoutMs);
     try {
-      const res = await fetch(url, init);
+      const res = await fetch(url, { ...init, signal: controller.signal });
+      window.clearTimeout(timer);
       if ([502, 503, 504].includes(res.status) && attempt < attempts) {
         await new Promise((r) => setTimeout(r, attempt * 2000));
         continue;
       }
       return res;
     } catch (err) {
-      lastErr = err;
+      window.clearTimeout(timer);
+      lastErr =
+        (err as DOMException)?.name === 'AbortError'
+          ? new Error('Upload timed out after 75s (video may be too large or connection is slow).')
+          : err;
       if (attempt < attempts) {
         await new Promise((r) => setTimeout(r, attempt * 2000));
       }
@@ -85,26 +94,44 @@ async function fetchWithRetry(
 let isAutoSyncing = false;
 
 /**
- * Automatically uploads any Local-only templates stuck in IndexedDB to Neon + Cloudinary
- * (runs silently on app load, when internet reconnects, and when opening Explore).
+ * Automatically uploads any Local-only templates stuck in IndexedDB to Neon + Cloudinary.
+ * Returns both how many succeeded and the last failure reason (if any) so the UI can show it.
  */
-export async function autoSyncPendingLocalTemplates(): Promise<number> {
-  if (isAutoSyncing) return 0;
-  if (typeof navigator !== 'undefined' && !navigator.onLine) return 0;
+export async function autoSyncPendingLocalTemplates(): Promise<{
+  syncedCount: number;
+  failedCount: number;
+  lastError?: string;
+}> {
+  if (isAutoSyncing) return { syncedCount: 0, failedCount: 0 };
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return { syncedCount: 0, failedCount: 0 };
+  }
   isAutoSyncing = true;
   let syncedCount = 0;
+  let failedCount = 0;
+  let lastError: string | undefined;
   try {
     const locals = await listExploreTemplates();
     for (const local of locals) {
+      const beforeMb = (local.beforeBlob.size / (1024 * 1024)).toFixed(1);
+      const afterMb = (local.afterBlob.size / (1024 * 1024)).toFixed(1);
+      if (local.beforeBlob.size > 95 * 1024 * 1024 || local.afterBlob.size > 95 * 1024 * 1024) {
+        failedCount += 1;
+        lastError = `"${local.title}" is too large for cloud (${beforeMb} MB + ${afterMb} MB; max 95 MB each).`;
+        continue;
+      }
       const res = await syncLocalTemplateToCloud(local);
       if (res.synced) {
         syncedCount += 1;
+      } else {
+        failedCount += 1;
+        lastError = `"${local.title}" (${beforeMb}+${afterMb} MB): ${res.error || 'Upload failed'}`;
       }
     }
   } finally {
     isAutoSyncing = false;
   }
-  return syncedCount;
+  return { syncedCount, failedCount, lastError };
 }
 
 /**

@@ -43,10 +43,7 @@ export function ExploreModal({ open, onClose, onUseTemplate }: ExploreModalProps
   const reloadTemplates = async () => {
     setLoading(true);
     try {
-      const synced = await autoSyncPendingLocalTemplates();
-      if (synced > 0) {
-        toast.success(`Synced ${synced} pending template${synced === 1 ? '' : 's'} to Cloud!`);
-      }
+      // Load Cloud + Local templates immediately (never block UI on background sync)
       const list = await listAllExploreTemplates();
       setTemplates(list);
     } finally {
@@ -57,6 +54,16 @@ export function ExploreModal({ open, onClose, onUseTemplate }: ExploreModalProps
   useEffect(() => {
     if (!open) return;
     void reloadTemplates();
+    // Kick off non-blocking background sync with clear error reporting
+    void autoSyncPendingLocalTemplates().then(async ({ syncedCount, failedCount, lastError }) => {
+      if (syncedCount > 0) {
+        toast.success(`Synced ${syncedCount} pending template${syncedCount === 1 ? '' : 's'} to Cloud!`);
+        const refreshed = await listAllExploreTemplates();
+        setTemplates(refreshed);
+      } else if (failedCount > 0 && lastError) {
+        toast.error(`Sync failed: ${lastError}`);
+      }
+    });
   }, [open]);
 
   if (!open) return null;
@@ -381,7 +388,12 @@ function ExploreTemplateCard({
                   </Badge>
                 )}
               </div>
-              <p className="text-[11px] text-text-muted">by {creator}</p>
+              <p className="text-[11px] text-text-muted">
+                by {creator}
+                {item.kind === 'local'
+                  ? ` · ${((item.local.beforeBlob.size + item.local.afterBlob.size) / (1024 * 1024)).toFixed(1)} MB`
+                  : ''}
+              </p>
             </div>
             <div className="flex shrink-0 items-center gap-1">
               <Badge variant={item.kind === 'remote' ? 'default' : 'neutral'} className="px-1.5 py-0.5 text-[9px]">
