@@ -73,6 +73,7 @@ export function AdminPanel({ onBack }: { onBack: () => void }) {
 
   const [remoteTemplates, setRemoteTemplates] = useState<RemoteExploreTemplate[]>([]);
   const fileRef = useRef<HTMLInputElement>(null);
+  const cancelRunIdRef = useRef(0);
 
   const apiBaseUrl =
     (import.meta.env?.VITE_API_URL as string | undefined)?.replace(/\/+$/, '') ||
@@ -103,9 +104,25 @@ export function AdminPanel({ onBack }: { onBack: () => void }) {
     toast.success('Admin panel unlocked');
   };
 
+  const handleCancelAnalysis = () => {
+    cancelRunIdRef.current += 1;
+    setIsAnalysing(false);
+    setProgress(0);
+    setStatus('');
+    toast.message('Analysis cancelled');
+  };
+
   const ingestFileAndAnalyse = async (file: File, sourceUrl?: string) => {
+    const runId = cancelRunIdRef.current + 1;
+    cancelRunIdRef.current = runId;
+    const isCancelled = () => cancelRunIdRef.current !== runId;
+
     try {
       const { metadata: meta, url } = await extractVideoMetadata(file);
+      if (isCancelled()) {
+        URL.revokeObjectURL(url);
+        return;
+      }
       if (videoUrl) URL.revokeObjectURL(videoUrl);
       setVideoFile(file);
       setVideoUrl(url);
@@ -122,13 +139,21 @@ export function AdminPanel({ onBack }: { onBack: () => void }) {
         : Promise.resolve(emptyBeatAnalysis());
 
       const cache = await analyzeVideoCuts(url, meta.duration, (p, s) => {
-        setProgress(p);
-        setStatus(s);
+        if (!isCancelled()) {
+          setProgress(p);
+          setStatus(s);
+        }
       });
+      if (isCancelled()) return;
+
       const beatRes = await beatPromise;
+      if (isCancelled()) return;
+
       const coarse = detectCutTimestampsFromCache(cache, 'medium');
       setStatus('Refining cuts to frame accuracy…');
       const refined = await refineCutTimestamps(url, coarse, meta.duration);
+      if (isCancelled()) return;
+
       const builtSlots = await generateSlotThumbnails(
         url,
         refined,
@@ -137,14 +162,18 @@ export function AdminPanel({ onBack }: { onBack: () => void }) {
         meta.height,
         beatRes.beats,
         (p, s) => {
-          setProgress(p);
-          setStatus(s);
+          if (!isCancelled()) {
+            setProgress(p);
+            setStatus(s);
+          }
         }
       );
+      if (isCancelled()) return;
 
       setSlots(builtSlots);
       setBeats(beatRes);
 
+      let detectedCount = 0;
       if (textMode !== 'off') {
         try {
           const detected = await detectVideoTextOverlays({
@@ -157,27 +186,36 @@ export function AdminPanel({ onBack }: { onBack: () => void }) {
             slots: builtSlots,
             beats: beatRes.beats,
             onProgress: (p, s) => {
-              setProgress(p);
-              setStatus(s);
+              if (!isCancelled()) {
+                setProgress(p);
+                setStatus(s);
+              }
             },
           });
+          if (isCancelled()) return;
           setCaptions(detected);
+          detectedCount = detected.length;
         } catch {
-          setCaptions([]);
+          if (!isCancelled()) setCaptions([]);
         }
       } else {
         setCaptions([]);
       }
 
+      if (isCancelled()) return;
       setProgress(100);
       setStatus('Blueprint ready!');
       toast.success(
-        `Detected ${builtSlots.length} cuts • ${beatRes.bpm} BPM • ${captions.length} captions`
+        `Detected ${builtSlots.length} cuts • ${beatRes.bpm} BPM • ${detectedCount} captions`
       );
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : 'Failed to analyse video');
+      if (!isCancelled()) {
+        toast.error(err instanceof Error ? err.message : 'Failed to analyse video');
+      }
     } finally {
-      setIsAnalysing(false);
+      if (!isCancelled()) {
+        setIsAnalysing(false);
+      }
     }
   };
 
@@ -394,9 +432,20 @@ export function AdminPanel({ onBack }: { onBack: () => void }) {
               {isAnalysing && (
                 <div className="space-y-1.5">
                   <Progress value={progress} />
-                  <p className="font-mono text-[11px] text-[#C4B5FD]">
-                    {status} ({Math.round(progress)}%)
-                  </p>
+                  <div className="flex items-center justify-between gap-3">
+                    <p className="font-mono text-[11px] tabular-nums text-[#C4B5FD]">
+                      {status} ({Math.round(progress)}%)
+                    </p>
+                    <Button
+                      type="button"
+                      variant="destructive"
+                      size="sm"
+                      onClick={handleCancelAnalysis}
+                      className="h-7 px-3 text-[11px]"
+                    >
+                      Cancel
+                    </Button>
+                  </div>
                 </div>
               )}
 
