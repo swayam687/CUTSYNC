@@ -51,6 +51,7 @@ export function AdminPanel({ onBack }: { onBack: () => void }) {
 
   const [reelUrl, setReelUrl] = useState('');
   const [isFetching, setIsFetching] = useState(false);
+  const [showIgHelper, setShowIgHelper] = useState(false);
   const [videoFile, setVideoFile] = useState<File | null>(null);
   const [videoUrl, setVideoUrl] = useState<string | null>(null);
   const [metadata, setMetadata] = useState<VideoMetadata | null>(null);
@@ -193,9 +194,21 @@ export function AdminPanel({ onBack }: { onBack: () => void }) {
       });
       if (!resp.ok) {
         const data = (await resp.json().catch(() => ({}))) as { error?: string; detail?: string };
-        toast.error(data.error || data.detail || 'Could not fetch video');
+        const msg = data.error || data.detail || 'Could not fetch video';
+        const isIgBlocked =
+          trimmed.toLowerCase().includes('instagram.com/') &&
+          (msg.toLowerCase().includes('login') ||
+            msg.toLowerCase().includes('cookies') ||
+            msg.toLowerCase().includes('extract'));
+        setShowIgHelper(isIgBlocked);
+        if (isIgBlocked) {
+          toast.message('Instagram blocked direct fetch — use the quick download steps below.');
+        } else {
+          toast.error(msg);
+        }
         return;
       }
+      setShowIgHelper(false);
       const blob = await resp.blob();
       const file = new File([blob], 'official-reel.mp4', { type: 'video/mp4' });
       await ingestFileAndAnalyse(file, trimmed);
@@ -384,6 +397,46 @@ export function AdminPanel({ onBack }: { onBack: () => void }) {
                   <p className="font-mono text-[11px] text-[#C4B5FD]">
                     {status} ({Math.round(progress)}%)
                   </p>
+                </div>
+              )}
+
+              {showIgHelper && !isFetching && (
+                <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-100">
+                  <p className="font-semibold">
+                    Quick workaround for login-walled Instagram Reels:
+                  </p>
+                  <ol className="mt-1.5 list-inside list-decimal space-y-1 text-[11px] text-amber-100/85">
+                    <li>Copy your Reel link below.</li>
+                    <li>Save the MP4 using fastvideosave.net in a new tab.</li>
+                    <li>Upload the downloaded MP4 right here to auto-analyse it.</li>
+                  </ol>
+                  <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard.writeText(reelUrl.trim());
+                        toast.success('Reel link copied!');
+                      }}
+                      className="rounded-lg border border-amber-400/40 bg-amber-500/20 px-3 py-1.5 text-[11px] font-semibold text-amber-50 hover:bg-amber-500/30"
+                    >
+                      1. Copy Reel Link
+                    </button>
+                    <a
+                      href="https://fastvideosave.net"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="rounded-lg border border-white/15 bg-[#111114] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#18181B]"
+                    >
+                      2. Open Downloader ↗
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => fileRef.current?.click()}
+                      className="rounded-lg bg-[#7C3AED] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#6D28D9]"
+                    >
+                      3. Upload MP4
+                    </button>
+                  </div>
                 </div>
               )}
             </section>
