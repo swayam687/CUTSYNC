@@ -1,15 +1,20 @@
 import asyncio
 import ipaddress
 import os
+import secrets
 import socket
 import tempfile
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Optional
-from urllib.parse import urlparse
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
+import asyncpg
+import cloudinary
+import cloudinary.uploader
 import httpx
 import yt_dlp
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel
@@ -20,7 +25,93 @@ from starlette.background import BackgroundTask
 
 limiter = Limiter(key_func=get_remote_address)
 
-app = FastAPI(title="CUTSYNC Reel Fetcher API", version="1.1.0")
+# --- Environment Configuration (Never hardcode secrets!) ---
+DATABASE_URL = os.getenv("DATABASE_URL") or os.getenv("POSTGRES_URI") or ""
+ADMIN_SECRET = os.getenv("ADMIN_SECRET", "").strip()
+
+CLOUDINARY_CLOUD_NAME = os.getenv("CLOUDINARY_CLOUD_NAME", "").strip()
+CLOUDINARY_API_KEY = os.getenv("CLOUDINARY_API_KEY", "").strip()
+CLOUDINARY_API_SECRET = os.getenv("CLOUDINARY_API_SECRET", "").strip()
+CLOUDINARY_CONFIGURED = bool(
+    CLOUDINARY_CLOUD_NAME and CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET
+)
+
+if CLOUDINARY_CONFIGURED:
+    cloudinary.config(
+        cloud_name=CLOUDINARY_CLOUD_NAME,
+        api_key=CLOUDINARY_API_KEY,
+        api_secret=CLOUDINARY_API_SECRET,
+        secure=True,
+    )
+
+db_pool: Optional[asyncpg.Pool] = None
+
+CREATE_TEMPLATES_SQL = """
+CREATE TABLE IF NOT EXISTS templates (
+  id SERIAL PRIMARY KEY,
+  title TEXT NOT NULL,
+  creator_name TEXT DEFAULT 'Creator',
+  tags TEXT DEFAULT '',
+  blueprint_json TEXT NOT NULL,
+  before_video_url TEXT NOT NULL,
+  after_video_url TEXT,
+  before_public_id TEXT,
+  after_public_id TEXT,
+  source_url TEXT,
+  uses_count INTEGER DEFAULT 0,
+  is_official BOOLEAN DEFAULT FALSE,
+  is_featured BOOLEAN DEFAULT FALSE,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+"""
+
+
+def _prepare_asyncpg_dsn(raw_url: str) -> tuple[str, Optional[str]]:
+    """
+    Strips query params unsupported by asyncpg (e.g. channel_binding=require, sslmode=require)
+    and returns (clean_dsn, ssl_mode) so remote hosts like neon.tech connect cleanly.
+    """
+    parsed = urlparse(raw_url.strip())
+    host = (parsed.hostname or "").lower()
+    is_remote = bool(host) and host not in ("localhost", "127.0.0.1", "::1")
+
+    unsupported = {"channel_binding", "sslmode"}
+    params = parse_qsl(parsed.query, keep_blank_values=True)
+    had_sslmode = any(k.lower() == "sslmode" and v.lower() != "disable" for k, v in params)
+    filtered = [(k, v) for k, v in params if k.lower() not in unsupported]
+
+    clean_dsn = urlunparse(parsed._replace(query=urlencode(filtered)))
+    ssl_arg: Optional[str] = "require" if (is_remote or "neon.tech" in host or had_sslmode) else None
+    return clean_dsn, ssl_arg
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    global db_pool
+    if DATABASE_URL:
+        try:
+            clean_dsn, ssl_arg = _prepare_asyncpg_dsn(DATABASE_URL)
+            db_pool = await asyncpg.create_pool(
+                dsn=clean_dsn,
+                ssl=ssl_arg,
+                min_size=1,
+                max_size=5,
+            )
+            async with db_pool.acquire() as conn:
+                await conn.execute(CREATE_TEMPLATES_SQL)
+            print("[CUTSYNC] PostgreSQL pool initialized (min=1, max=5) and templates table verified.")
+        except Exception as exc:
+            print(f"[CUTSYNC] Warning: Could not initialize PostgreSQL pool: {exc}")
+            db_pool = None
+    else:
+        print("[CUTSYNC] DATABASE_URL not set; running without PostgreSQL persistence.")
+    yield
+    if db_pool:
+        await db_pool.close()
+        db_pool = None
+
+
+app = FastAPI(title="CUTSYNC API", version="2.0.0", lifespan=lifespan)
 app.state.limiter = limiter
 
 # Lock CORS strictly to localhost + optional FRONTEND_URL env var
@@ -36,8 +127,8 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=_allowed_origins,
     allow_credentials=False,
-    allow_methods=["GET", "POST", "OPTIONS"],
-    allow_headers=["Content-Type"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "X-Admin-Secret"],
 )
 
 
@@ -59,6 +150,7 @@ CHROME_UA = (
     "Chrome/131.0.0.0 Safari/537.36"
 )
 COOKIES_PATH = Path(__file__).parent / "cookies.txt"
+SECRET_COOKIES_PATH = Path("/etc/secrets/cookies.txt")
 
 SOCIAL_DOMAIN_ALLOWLIST = {
     "instagram.com",
@@ -113,8 +205,7 @@ def _assert_public_host(hostname: str) -> None:
         raise HTTPException(status_code=400, detail="Invalid hostname.")
 
     for info in infos:
-        ip_str = info[4][0]
-        if _is_blocked_ip(ip_str):
+        if _is_blocked_ip(info[4][0]):
             raise HTTPException(
                 status_code=400,
                 detail="Blocked URL: private, loopback, or internal addresses are not allowed.",
@@ -122,14 +213,9 @@ def _assert_public_host(hostname: str) -> None:
 
 
 def _validate_url(raw: str) -> tuple[str, bool, bool]:
-    """
-    Validates URL scheme, domain allowlist, and blocks SSRF targets.
-    Returns (normalized_url, is_social_allowed, is_direct_mp4).
-    """
     url = raw.strip()
     parsed = urlparse(url)
 
-    # Strictly HTTPS only
     if parsed.scheme.lower() != "https" or not parsed.hostname:
         raise HTTPException(
             status_code=400,
@@ -146,7 +232,6 @@ def _validate_url(raw: str) -> tuple[str, bool, bool]:
             detail="Unsupported domain. Paste an Instagram Reel, YouTube Short, TikTok, or direct https:// .mp4 URL.",
         )
 
-    # Always resolve DNS and reject private/loopback/link-local IPs
     _assert_public_host(host)
     return url, is_social, is_direct_mp4
 
@@ -157,7 +242,6 @@ async def _download_direct_mp4(url: str, dest_path: str) -> None:
         follow_redirects=False, timeout=DOWNLOAD_TIMEOUT_SEC, headers=headers
     ) as client:
         current_url = url
-        # Manually follow up to 3 redirects, re-checking SSRF on each hop
         for _ in range(4):
             async with client.stream("GET", current_url) as resp:
                 if resp.status_code in (301, 302, 303, 307, 308):
@@ -229,6 +313,8 @@ def _download_with_ytdlp(url: str, dest_path: str) -> None:
 
     if COOKIES_PATH.exists():
         ydl_opts["cookiefile"] = str(COOKIES_PATH)
+    elif SECRET_COOKIES_PATH.exists():
+        ydl_opts["cookiefile"] = str(SECRET_COOKIES_PATH)
 
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         info = ydl.extract_info(url, download=False)
@@ -240,9 +326,206 @@ def _download_with_ytdlp(url: str, dest_path: str) -> None:
         ydl.download([url])
 
 
+def _require_admin(x_admin_secret: Optional[str]) -> None:
+    if not ADMIN_SECRET:
+        raise HTTPException(status_code=503, detail="ADMIN_SECRET is not configured on server.")
+    if not x_admin_secret or not secrets.compare_digest(x_admin_secret.strip(), ADMIN_SECRET):
+        raise HTTPException(status_code=401, detail="Invalid admin passcode.")
+
+
+def _upload_video_to_cloudinary(file_path: str, folder: str = "cutsync/templates") -> tuple[str, str]:
+    if not CLOUDINARY_CONFIGURED:
+        raise HTTPException(
+            status_code=503,
+            detail="Cloudinary is not configured on server.",
+        )
+    result = cloudinary.uploader.upload(
+        file_path,
+        resource_type="video",
+        folder=folder,
+    )
+    return str(result["secure_url"]), str(result["public_id"])
+
+
+def _delete_from_cloudinary(public_id: Optional[str]) -> None:
+    if not public_id or not CLOUDINARY_CONFIGURED:
+        return
+    try:
+        cloudinary.uploader.destroy(public_id, resource_type="video")
+    except Exception:
+        pass
+
+
 @app.get("/api/health")
 async def health() -> dict:
-    return {"status": "ok"}
+    db_status = "disconnected"
+    if db_pool is not None:
+        try:
+            async with db_pool.acquire() as conn:
+                await conn.fetchval("SELECT 1")
+            db_status = "connected"
+        except Exception:
+            db_status = "error"
+    return {
+        "status": "ok",
+        "database": db_status,
+        "cloudinary": "configured" if CLOUDINARY_CONFIGURED else "missing",
+    }
+
+
+@app.get("/api/templates")
+async def list_templates():
+    if db_pool is None:
+        return {"templates": []}
+    async with db_pool.acquire() as conn:
+        rows = await conn.fetch(
+            """
+            SELECT id, title, creator_name, tags, blueprint_json,
+                   before_video_url, after_video_url, source_url,
+                   uses_count, is_official, is_featured, created_at
+            FROM templates
+            ORDER BY is_featured DESC, created_at DESC
+            LIMIT 100
+            """
+        )
+    return {
+        "templates": [
+            {
+                **dict(row),
+                "created_at": row["created_at"].isoformat() if row["created_at"] else None,
+            }
+            for row in rows
+        ]
+    }
+
+
+@app.post("/api/templates")
+async def create_template(
+    title: str = Form(...),
+    creator_name: str = Form("Creator"),
+    tags: str = Form(""),
+    blueprint_json: str = Form(...),
+    source_url: Optional[str] = Form(None),
+    is_official: bool = Form(False),
+    is_featured: bool = Form(False),
+    before_video: UploadFile = File(...),
+    after_video: Optional[UploadFile] = File(None),
+    x_admin_secret: Optional[str] = Header(default=None),
+):
+    if db_pool is None:
+        raise HTTPException(status_code=503, detail="PostgreSQL database is not connected.")
+
+    # Only allow official/featured flags from authenticated admin
+    if is_official or is_featured:
+        _require_admin(x_admin_secret)
+
+    before_tmp = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False)
+    before_path = before_tmp.name
+    after_path: Optional[str] = None
+    before_public_id: Optional[str] = None
+    after_public_id: Optional[str] = None
+
+    try:
+        before_bytes = await before_video.read()
+        if len(before_bytes) > MAX_BYTES:
+            raise HTTPException(status_code=413, detail="Before video exceeds 50 MB limit.")
+        before_tmp.write(before_bytes)
+        before_tmp.close()
+
+        before_url, before_public_id = await asyncio.to_thread(
+            _upload_video_to_cloudinary, before_path
+        )
+
+        after_url: Optional[str] = None
+        if after_video is not None:
+            after_tmp = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False)
+            after_path = after_tmp.name
+            after_bytes = await after_video.read()
+            if len(after_bytes) > MAX_BYTES:
+                after_tmp.close()
+                raise HTTPException(status_code=413, detail="After video exceeds 50 MB limit.")
+            after_tmp.write(after_bytes)
+            after_tmp.close()
+            after_url, after_public_id = await asyncio.to_thread(
+                _upload_video_to_cloudinary, after_path
+            )
+
+        async with db_pool.acquire() as conn:
+            row = await conn.fetchrow(
+                """
+                INSERT INTO templates (
+                    title, creator_name, tags, blueprint_json,
+                    before_video_url, after_video_url,
+                    before_public_id, after_public_id,
+                    source_url, is_official, is_featured
+                )
+                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+                RETURNING id, title, creator_name, tags, blueprint_json,
+                          before_video_url, after_video_url, source_url,
+                          uses_count, is_official, is_featured, created_at
+                """,
+                title.strip() or "My CUTSYNC Edit",
+                creator_name.strip() or "Creator",
+                tags.strip(),
+                blueprint_json,
+                before_url,
+                after_url,
+                before_public_id,
+                after_public_id,
+                source_url,
+                is_official,
+                is_featured,
+            )
+
+        return {
+            **dict(row),
+            "created_at": row["created_at"].isoformat() if row["created_at"] else None,
+        }
+    except Exception:
+        # Roll back orphaned Cloudinary uploads on failure
+        await asyncio.to_thread(_delete_from_cloudinary, before_public_id)
+        await asyncio.to_thread(_delete_from_cloudinary, after_public_id)
+        raise
+    finally:
+        if not before_tmp.closed:
+            before_tmp.close()
+        _cleanup_file(before_path)
+        if after_path:
+            _cleanup_file(after_path)
+
+
+@app.delete("/api/templates/{template_id}")
+async def delete_template(
+    template_id: int,
+    x_admin_secret: Optional[str] = Header(default=None),
+):
+    _require_admin(x_admin_secret)
+    if db_pool is None:
+        raise HTTPException(status_code=503, detail="PostgreSQL database is not connected.")
+
+    async with db_pool.acquire() as conn:
+        row = await conn.fetchrow(
+            "DELETE FROM templates WHERE id = $1 RETURNING before_public_id, after_public_id",
+            template_id,
+        )
+    if not row:
+        raise HTTPException(status_code=404, detail="Template not found.")
+
+    await asyncio.to_thread(_delete_from_cloudinary, row["before_public_id"])
+    await asyncio.to_thread(_delete_from_cloudinary, row["after_public_id"])
+    return {"deleted": True, "id": template_id}
+
+
+@app.post("/api/templates/{template_id}/use")
+async def increment_template_use(template_id: int):
+    if db_pool is None:
+        raise HTTPException(status_code=503, detail="PostgreSQL database is not connected.")
+    async with db_pool.acquire() as conn:
+        await conn.execute(
+            "UPDATE templates SET uses_count = uses_count + 1 WHERE id = $1",
+            template_id,
+        )
+    return {"ok": True}
 
 
 @app.post("/api/fetch-reel")

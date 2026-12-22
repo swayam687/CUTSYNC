@@ -3,5 +3,6 @@ uvicorn
 yt-dlp
 httpx
 python-multipart
-aiosqlite
 slowapi
+asyncpg
+cloudinary
