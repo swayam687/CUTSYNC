@@ -14,6 +14,10 @@ export interface VideoMetadata {
   sourceUrl?: string;
 }
 
+export type SlotTransitionIn = 'none' | 'fade-black' | 'flash-white' | 'zoom-in';
+export type SlotTransitionOut = 'none' | 'fade-black' | 'flash-white';
+export type SlotFilterPreset = 'none' | 'moody' | 'warm' | 'bw' | 'contrast' | 'vintage';
+
 export interface TimelineSlot {
   id: string;
   index: number;
@@ -32,6 +36,10 @@ export interface TimelineSlot {
   zoom: number; // 1 to 3
   trimOffset: number; // start point inside replacement video
   shortClipMode?: 'freeze' | 'loop'; // behavior when replacement video is shorter than slot
+  transitionIn?: SlotTransitionIn;
+  transitionOut?: SlotTransitionOut;
+  transitionDuration?: number; // seconds (0.15 - 0.8), default 0.35
+  filterPreset?: SlotFilterPreset;
   alignedToBeat: boolean;
 }
 

@@ -310,7 +310,11 @@ export default function App() {
   );
 
   return (
-    <div className="flex min-h-full flex-col bg-bg text-text-primary lg:h-screen lg:overflow-hidden">
+    <div
+      className={`flex min-h-full flex-col bg-bg text-text-primary ${
+        phase === 'studio' ? 'lg:h-screen lg:overflow-hidden' : 'min-h-screen overflow-y-auto'
+      }`}
+    >
       <TopBar
         onOpenExport={() => setExportOpen(true)}
         onOpenExplore={() => setExploreOpen(true)}

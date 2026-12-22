@@ -14,6 +14,11 @@ import {
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { probeMediaDuration } from '@/engine/videoMeta';
+import {
+  SLOT_FILTER_PRESETS,
+  TRANSITION_IN_OPTIONS,
+  TRANSITION_OUT_OPTIONS,
+} from '@/engine/slotEffects';
 import { cn, formatTime } from '@/lib/utils';
 import { useProjectStore } from '@/store/useProjectStore';
 
@@ -312,6 +317,88 @@ export function SlotInspector() {
           display={slot.panY.toFixed(2)}
           onChange={(v) => updateSlotTransform(slot.id, { panY: v })}
         />
+      </div>
+
+      {/* Transitions (Fade In/Out Black, Flash White, Zoom In) */}
+      <div className="space-y-2.5 border-t border-white/10 pt-3">
+        <span className="block text-[11px] font-medium text-text-secondary">Transitions</span>
+
+        <div className="space-y-1">
+          <span className="text-[10px] text-text-muted">Appear (In)</span>
+          <div className="grid grid-cols-2 gap-1">
+            {TRANSITION_IN_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => updateSlotTransform(slot.id, { transitionIn: opt.id })}
+                className={cn(
+                  'rounded-md border px-2 py-1 text-[10px] font-medium transition-colors',
+                  (slot.transitionIn ?? 'none') === opt.id
+                    ? 'border-accent bg-accent-soft text-white'
+                    : 'border-white/10 bg-[#09090B] text-text-secondary hover:text-text-primary'
+                )}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="space-y-1">
+          <span className="text-[10px] text-text-muted">Disappear (Out)</span>
+          <div className="grid grid-cols-3 gap-1">
+            {TRANSITION_OUT_OPTIONS.map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => updateSlotTransform(slot.id, { transitionOut: opt.id })}
+                className={cn(
+                  'rounded-md border px-2 py-1 text-[10px] font-medium transition-colors',
+                  (slot.transitionOut ?? 'none') === opt.id
+                    ? 'border-accent bg-accent-soft text-white'
+                    : 'border-white/10 bg-[#09090B] text-text-secondary hover:text-text-primary'
+                )}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {((slot.transitionIn && slot.transitionIn !== 'none') ||
+          (slot.transitionOut && slot.transitionOut !== 'none')) && (
+          <SliderField
+            label="Duration"
+            value={slot.transitionDuration ?? 0.35}
+            min={0.15}
+            max={0.8}
+            step={0.05}
+            display={`${(slot.transitionDuration ?? 0.35).toFixed(2)}s`}
+            onChange={(v) => updateSlotTransform(slot.id, { transitionDuration: v })}
+          />
+        )}
+      </div>
+
+      {/* Filters */}
+      <div className="space-y-2 border-t border-white/10 pt-3">
+        <span className="block text-[11px] font-medium text-text-secondary">Filter Look</span>
+        <div className="grid grid-cols-3 gap-1">
+          {SLOT_FILTER_PRESETS.map((f) => (
+            <button
+              key={f.id}
+              type="button"
+              onClick={() => updateSlotTransform(slot.id, { filterPreset: f.id })}
+              className={cn(
+                'rounded-md border px-2 py-1.5 text-[10px] font-medium transition-colors',
+                (slot.filterPreset ?? 'none') === f.id
+                  ? 'border-accent bg-accent text-white'
+                  : 'border-white/10 bg-[#09090B] text-text-secondary hover:text-text-primary'
+              )}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
       </div>
     </div>
   );

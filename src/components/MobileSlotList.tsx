@@ -18,6 +18,11 @@ import {
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { probeMediaDuration } from '@/engine/videoMeta';
+import {
+  SLOT_FILTER_PRESETS,
+  TRANSITION_IN_OPTIONS,
+  TRANSITION_OUT_OPTIONS,
+} from '@/engine/slotEffects';
 import { cn, formatTime } from '@/lib/utils';
 import { useProjectStore } from '@/store/useProjectStore';
 import type { TimelineSlot } from '@/types/project';
@@ -359,7 +364,19 @@ function DrawerBody({
   onKeepOriginal: () => void;
   onUpdate: (
     patch: Partial<
-      Pick<TimelineSlot, 'cropMode' | 'panX' | 'panY' | 'zoom' | 'trimOffset' | 'shortClipMode'>
+      Pick<
+        TimelineSlot,
+        | 'cropMode'
+        | 'panX'
+        | 'panY'
+        | 'zoom'
+        | 'trimOffset'
+        | 'shortClipMode'
+        | 'transitionIn'
+        | 'transitionOut'
+        | 'transitionDuration'
+        | 'filterPreset'
+      >
     >
   ) => void;
   onSeekStart: () => void;
@@ -543,6 +560,67 @@ function DrawerBody({
           display={slot.panY.toFixed(2)}
           onChange={(v) => onUpdate({ panY: v })}
         />
+      </div>
+
+      {/* Transitions */}
+      <div className="mt-4 space-y-2 border-t border-white/10 pt-3">
+        <span className="block text-xs font-medium text-text-secondary">Transitions</span>
+        <div className="grid grid-cols-2 gap-1.5">
+          {TRANSITION_IN_OPTIONS.map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => onUpdate({ transitionIn: opt.id })}
+              className={cn(
+                'rounded-lg border py-1.5 text-[11px] font-medium transition-colors',
+                (slot.transitionIn ?? 'none') === opt.id
+                  ? 'border-accent bg-accent-soft text-white'
+                  : 'border-white/10 bg-[#09090B] text-text-secondary'
+              )}
+            >
+              In: {opt.label}
+            </button>
+          ))}
+        </div>
+        <div className="grid grid-cols-3 gap-1.5">
+          {TRANSITION_OUT_OPTIONS.map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              onClick={() => onUpdate({ transitionOut: opt.id })}
+              className={cn(
+                'rounded-lg border py-1.5 text-[11px] font-medium transition-colors',
+                (slot.transitionOut ?? 'none') === opt.id
+                  ? 'border-accent bg-accent-soft text-white'
+                  : 'border-white/10 bg-[#09090B] text-text-secondary'
+              )}
+            >
+              Out: {opt.label === 'None' ? 'None' : opt.label.replace(' ', '\u00a0')}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Filter Look */}
+      <div className="mt-4 space-y-2 border-t border-white/10 pt-3">
+        <span className="block text-xs font-medium text-text-secondary">Filter Look</span>
+        <div className="flex gap-1.5 overflow-x-auto pb-1">
+          {SLOT_FILTER_PRESETS.map((f) => (
+            <button
+              key={f.id}
+              type="button"
+              onClick={() => onUpdate({ filterPreset: f.id })}
+              className={cn(
+                'shrink-0 rounded-full border px-3 py-1.5 text-[11px] font-medium transition-colors',
+                (slot.filterPreset ?? 'none') === f.id
+                  ? 'border-accent bg-accent text-white'
+                  : 'border-white/10 bg-[#09090B] text-text-secondary'
+              )}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
       </div>
 
       <div className="mt-5 flex items-center justify-between gap-2">

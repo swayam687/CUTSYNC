@@ -94,7 +94,19 @@ interface ProjectStore {
   updateSlotTransform: (
     slotId: string,
     patch: Partial<
-      Pick<TimelineSlot, 'cropMode' | 'panX' | 'panY' | 'zoom' | 'trimOffset' | 'shortClipMode'>
+      Pick<
+        TimelineSlot,
+        | 'cropMode'
+        | 'panX'
+        | 'panY'
+        | 'zoom'
+        | 'trimOffset'
+        | 'shortClipMode'
+        | 'transitionIn'
+        | 'transitionOut'
+        | 'transitionDuration'
+        | 'filterPreset'
+      >
     >
   ) => void;
   moveCutBoundary: (boundaryIndex: number, nextTime: number, pushHistory?: boolean) => void;

@@ -1,5 +1,10 @@
 import { Muxer, ArrayBufferTarget } from 'mp4-muxer';
 import { ensureCaptionFontsLoaded, renderCaptionsToContext } from '@/engine/captionRenderer';
+import {
+  drawSlotTransitionOverlay,
+  getFilterCss,
+  getTransitionZoomMultiplier,
+} from '@/engine/slotEffects';
 import type { CaptionItem, ExportOptions, TimelineSlot, VideoMetadata } from '@/types/project';
 
 export interface ExportProgress {
@@ -511,10 +516,14 @@ export async function exportTimelineToMp4(params: {
       const slot =
         slots.find((s) => t >= s.startTime && t < s.endTime) ?? slots[slots.length - 1];
       const isSlotStart = t - slot.startTime < 1 / fps + 0.005;
+      const zoomMult = getTransitionZoomMultiplier(slot, t);
+      const effectiveSlot = zoomMult === 1 ? slot : { ...slot, zoom: slot.zoom * zoomMult };
+      const filterCss = getFilterCss(slot.filterPreset);
 
+      ctx.filter = filterCss;
       if (slot.sourceType === 'photo' && replacementImages.has(slot.id)) {
         const img = replacementImages.get(slot.id)!;
-        drawFrameToAnyContext(ctx, img, img.naturalWidth, img.naturalHeight, width, height, slot);
+        drawFrameToAnyContext(ctx, img, img.naturalWidth, img.naturalHeight, width, height, effectiveSlot);
       } else if (slot.sourceType === 'video' && replacementVideos.has(slot.id)) {
         const v = replacementVideos.get(slot.id)!;
         const localOffset = Math.max(0, t - slot.startTime) + slot.trimOffset;
@@ -525,7 +534,7 @@ export async function exportTimelineToMp4(params: {
               : Math.min(localOffset, Math.max(0, v.duration - 0.02))
             : 0;
         await seekVideoExact(v, targetTime, isSlotStart);
-        drawFrameToAnyContext(ctx, v, v.videoWidth, v.videoHeight, width, height, slot);
+        drawFrameToAnyContext(ctx, v, v.videoWidth, v.videoHeight, width, height, effectiveSlot);
       } else {
         await seekVideoExact(refVideo, t, isSlotStart);
         drawFrameToAnyContext(
@@ -535,9 +544,13 @@ export async function exportTimelineToMp4(params: {
           refVideo.videoHeight,
           width,
           height,
-          slot
+          effectiveSlot
         );
       }
+      ctx.filter = 'none';
+
+      // Render fade-black / flash-white transitions identically to preview
+      drawSlotTransitionOverlay(ctx, slot, t, width, height);
 
       // Render captions synced to timeline on top of the full-resolution frame
       if (captions.length > 0) {

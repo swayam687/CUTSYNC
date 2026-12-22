@@ -491,14 +491,14 @@ export function ExportModal({ open, onClose, onOpenExplore }: ExportModalProps) 
     );
   }
 
-  // Desktop: centered studio modal
+  // Desktop: centered studio modal (scrollable on shorter laptop screens)
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+    <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-black/75 p-4 backdrop-blur-sm">
       <motion.div
         initial={{ opacity: 0, scale: 0.97, y: 6 }}
         animate={{ opacity: 1, scale: 1, y: 0 }}
         transition={{ duration: 0.16, ease: 'easeOut' }}
-        className="w-full max-w-md rounded-2xl border border-white/10 bg-[#111114] p-6 shadow-2xl"
+        className="my-auto max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border border-white/10 bg-[#111114] p-6 shadow-2xl"
       >
         {content}
       </motion.div>

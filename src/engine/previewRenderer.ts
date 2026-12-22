@@ -1,5 +1,10 @@
 import { drawSlotFrameToCanvas } from '@/engine/exporter';
 import { renderCaptionsToContext } from '@/engine/captionRenderer';
+import {
+  drawSlotTransitionOverlay,
+  getFilterCss,
+  getTransitionZoomMultiplier,
+} from '@/engine/slotEffects';
 import type { CaptionItem, TimelineSlot } from '@/types/project';
 
 export interface PreviewRendererCallbacks {
@@ -378,11 +383,17 @@ export class PreviewRenderer {
 
     const w = this.canvas.width;
     const h = this.canvas.height;
+    const zoomMult = getTransitionZoomMultiplier(slot, t);
+    const effectiveSlot = zoomMult === 1 ? slot : { ...slot, zoom: slot.zoom * zoomMult };
+    const filterCss = getFilterCss(slot.filterPreset);
 
     if (slot.sourceType === 'photo') {
       const img = this.replacementImages.get(slot.id);
       if (img && img.complete && img.naturalWidth > 0) {
-        drawSlotFrameToCanvas(this.ctx, img, img.naturalWidth, img.naturalHeight, w, h, slot);
+        this.ctx.filter = filterCss;
+        drawSlotFrameToCanvas(this.ctx, img, img.naturalWidth, img.naturalHeight, w, h, effectiveSlot);
+        this.ctx.filter = 'none';
+        drawSlotTransitionOverlay(this.ctx, slot, t, w, h);
         renderCaptionsToContext(this.ctx, this.captions, t, w, h, slot.sourceType);
         this.hasDrawnFrame = true;
         return;
@@ -394,7 +405,10 @@ export class PreviewRenderer {
     if (slot.sourceType === 'video') {
       const repV = this.replacementVideos.get(slot.id);
       if (repV && repV.readyState >= 2 && repV.videoWidth > 0) {
-        drawSlotFrameToCanvas(this.ctx, repV, repV.videoWidth, repV.videoHeight, w, h, slot);
+        this.ctx.filter = filterCss;
+        drawSlotFrameToCanvas(this.ctx, repV, repV.videoWidth, repV.videoHeight, w, h, effectiveSlot);
+        this.ctx.filter = 'none';
+        drawSlotTransitionOverlay(this.ctx, slot, t, w, h);
         renderCaptionsToContext(this.ctx, this.captions, t, w, h, slot.sourceType);
         this.hasDrawnFrame = true;
         return;
@@ -404,6 +418,7 @@ export class PreviewRenderer {
     }
 
     if (this.refVideo && this.refVideo.readyState >= 2 && this.refVideo.videoWidth > 0) {
+      this.ctx.filter = filterCss;
       drawSlotFrameToCanvas(
         this.ctx,
         this.refVideo,
@@ -411,8 +426,10 @@ export class PreviewRenderer {
         this.refVideo.videoHeight,
         w,
         h,
-        slot
+        effectiveSlot
       );
+      this.ctx.filter = 'none';
+      drawSlotTransitionOverlay(this.ctx, slot, t, w, h);
       renderCaptionsToContext(this.ctx, this.captions, t, w, h, slot.sourceType);
       this.hasDrawnFrame = true;
     }
