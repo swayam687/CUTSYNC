@@ -202,18 +202,23 @@ async function seekVideoExact(
   await waitForDecodedFrame(video);
 }
 
-async function loadImage(url: string): Promise<HTMLImageElement> {
+async function loadImage(url: string, label?: string): Promise<HTMLImageElement> {
   const img = new Image();
   img.crossOrigin = 'anonymous';
   img.src = url;
   await new Promise<void>((resolve, reject) => {
     img.onload = () => resolve();
-    img.onerror = () => reject(new Error('Failed to load replacement photo for export.'));
+    img.onerror = () =>
+      reject(
+        new Error(
+          `Failed to load replacement photo${label ? ` "${label}"` : ''} for export.`
+        )
+      );
   });
   return img;
 }
 
-async function loadVideo(url: string): Promise<HTMLVideoElement> {
+async function loadVideo(url: string, label?: string): Promise<HTMLVideoElement> {
   const v = document.createElement('video');
   v.muted = true;
   v.playsInline = true;
@@ -221,8 +226,11 @@ async function loadVideo(url: string): Promise<HTMLVideoElement> {
   v.src = url;
   await new Promise<void>((resolve, reject) => {
     const timer = window.setTimeout(
-      () => reject(new Error('Video load timeout during export.')),
-      15000
+      () =>
+        reject(
+          new Error(`Video load timeout${label ? ` for "${label}"` : ''} during export.`)
+        ),
+      20000
     );
     v.onloadeddata = () => {
       window.clearTimeout(timer);
@@ -230,10 +238,28 @@ async function loadVideo(url: string): Promise<HTMLVideoElement> {
     };
     v.onerror = () => {
       window.clearTimeout(timer);
-      reject(new Error('Failed to load video for export.'));
+      const code = v.error?.code;
+      const hint =
+        code === 4
+          ? ' Format/codec may not be supported by this browser.'
+          : code === 3
+            ? ' Video decode error (try re-uploading as MP4).'
+            : '';
+      reject(
+        new Error(
+          `Failed to load video${label ? ` "${label}"` : ''} for export.${hint}`
+        )
+      );
     };
   });
   return v;
+}
+
+function releaseVideoElement(v: HTMLVideoElement | null): void {
+  if (!v) return;
+  v.pause();
+  v.removeAttribute('src');
+  v.load();
 }
 
 export function getRecommendedBitrateMbps(
@@ -333,7 +359,7 @@ export async function exportTimelineToMp4(params: {
 }): Promise<Blob> {
   const {
     referenceFile,
-    referenceUrl,
+    referenceUrl: _referenceUrl,
     customAudioFile,
     metadata,
     slots,
@@ -479,30 +505,33 @@ export async function exportTimelineToMp4(params: {
     });
   }
 
-  const isAudioOnlyReference = referenceFile.type.startsWith('audio/');
-  const refVideo = isAudioOnlyReference ? null : await loadVideo(referenceUrl);
-  const replacementVideos = new Map<string, HTMLVideoElement>();
-  const replacementImages = new Map<string, HTMLImageElement>();
   const tempUrls: string[] = [];
+  const isAudioOnlyReference = referenceFile.type.startsWith('audio/');
+  const freshRefUrl = isAudioOnlyReference ? null : URL.createObjectURL(referenceFile);
+  if (freshRefUrl) tempUrls.push(freshRefUrl);
+
+  const hasOriginalSlots = slots.some((s) => s.sourceType === 'original');
+  const refVideo =
+    !isAudioOnlyReference && hasOriginalSlots && freshRefUrl
+      ? await loadVideo(freshRefUrl, referenceFile.name || 'reference video')
+      : null;
+
+  // Keep at most ONE active replacement <video> decoder open at a time (prevents
+  // Chrome Android hardware decoder exhaustion on multi-slot timelines!).
+  let activeRepSlotId: string | null = null;
+  let activeRepVideo: HTMLVideoElement | null = null;
+  const replacementImages = new Map<string, HTMLImageElement>();
   const { canvas, ctx } = createRenderSurface(width, height);
 
   try {
     for (const slot of slots) {
       if (slot.sourceType === 'photo') {
-        const url =
-          slot.replacementUrl ||
-          (slot.replacementFile ? URL.createObjectURL(slot.replacementFile) : null);
-        if (url && !slot.replacementUrl) tempUrls.push(url);
+        const url = slot.replacementFile
+          ? URL.createObjectURL(slot.replacementFile)
+          : slot.replacementUrl || null;
+        if (slot.replacementFile && url) tempUrls.push(url);
         if (url) {
-          replacementImages.set(slot.id, await loadImage(url));
-        }
-      } else if (slot.sourceType === 'video') {
-        const url =
-          slot.replacementUrl ||
-          (slot.replacementFile ? URL.createObjectURL(slot.replacementFile) : null);
-        if (url && !slot.replacementUrl) tempUrls.push(url);
-        if (url) {
-          replacementVideos.set(slot.id, await loadVideo(url));
+          replacementImages.set(slot.id, await loadImage(url, slot.replacementName));
         }
       }
     }
@@ -529,8 +558,18 @@ export async function exportTimelineToMp4(params: {
       if (slot.sourceType === 'photo' && replacementImages.has(slot.id)) {
         const img = replacementImages.get(slot.id)!;
         drawFrameToAnyContext(ctx, img, img.naturalWidth, img.naturalHeight, width, height, effectiveSlot);
-      } else if (slot.sourceType === 'video' && replacementVideos.has(slot.id)) {
-        const v = replacementVideos.get(slot.id)!;
+      } else if (slot.sourceType === 'video' && (slot.replacementFile || slot.replacementUrl)) {
+        if (activeRepSlotId !== slot.id) {
+          releaseVideoElement(activeRepVideo);
+          activeRepVideo = null;
+          activeRepSlotId = slot.id;
+          const url = slot.replacementFile
+            ? URL.createObjectURL(slot.replacementFile)
+            : slot.replacementUrl!;
+          if (slot.replacementFile) tempUrls.push(url);
+          activeRepVideo = await loadVideo(url, slot.replacementName || `Slot #${slot.index + 1}`);
+        }
+        const v = activeRepVideo!;
         const localOffset = Math.max(0, t - slot.startTime) + slot.trimOffset;
         const targetTime =
           v.duration > 0
@@ -659,17 +698,10 @@ export async function exportTimelineToMp4(params: {
 
     return new Blob([target.buffer], { type: 'video/mp4' });
   } finally {
-    if (refVideo) {
-      refVideo.pause();
-      refVideo.removeAttribute('src');
-      refVideo.load();
-    }
-    for (const v of replacementVideos.values()) {
-      v.pause();
-      v.removeAttribute('src');
-      v.load();
-    }
-    replacementVideos.clear();
+    releaseVideoElement(refVideo);
+    releaseVideoElement(activeRepVideo);
+    activeRepVideo = null;
+    activeRepSlotId = null;
     replacementImages.clear();
     for (const u of tempUrls) {
       URL.revokeObjectURL(u);
