@@ -9,6 +9,8 @@ import {
   Upload,
   CloudUpload,
   Type,
+  KeyRound,
+  Plus,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
@@ -23,6 +25,7 @@ import {
 } from '@/engine/cutDetector';
 import { analyzeAudioBeats, emptyBeatAnalysis } from '@/engine/beatDetector';
 import { detectVideoTextOverlays, type TextDetectionMode } from '@/engine/textDetector';
+import { getSavedGeminiApiKey, saveGeminiApiKey } from '@/engine/visionTextDetector';
 import { CAPTION_FONT_LIST } from '@/engine/captionRenderer';
 import {
   deleteRemoteTemplate,
@@ -40,6 +43,39 @@ import type {
 } from '@/types/project';
 
 const ADMIN_SESSION_KEY = 'cutsync_admin_secret_session';
+const ADMIN_API_KEYS_STORAGE = 'cutsync_admin_gemini_keys_v1';
+
+function loadSavedKeyList(): string[] {
+  try {
+    const raw = localStorage.getItem(ADMIN_API_KEYS_STORAGE);
+    const parsed = raw ? JSON.parse(raw) : [];
+    const list: string[] = Array.isArray(parsed)
+      ? parsed.filter((k): k is string => typeof k === 'string' && Boolean(k.trim()))
+      : [];
+    const active = getSavedGeminiApiKey();
+    if (active && !list.includes(active)) {
+      list.unshift(active);
+    }
+    return list;
+  } catch {
+    const active = getSavedGeminiApiKey();
+    return active ? [active] : [];
+  }
+}
+
+function persistKeyList(keys: string[]): void {
+  try {
+    localStorage.setItem(ADMIN_API_KEYS_STORAGE, JSON.stringify(keys));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function maskApiKey(key: string): string {
+  const k = key.trim();
+  if (k.length <= 10) return '••••••••';
+  return `${k.slice(0, 6)}••••${k.slice(-4)}`;
+}
 
 export function AdminPanel({ onBack }: { onBack: () => void }) {
   const [adminSecret, setAdminSecret] = useState(
@@ -57,6 +93,12 @@ export function AdminPanel({ onBack }: { onBack: () => void }) {
   const [metadata, setMetadata] = useState<VideoMetadata | null>(null);
 
   const [textMode, setTextMode] = useState<TextDetectionMode>('local');
+  const [apiKeys, setApiKeys] = useState<string[]>(() => loadSavedKeyList());
+  const [activeApiKey, setActiveApiKey] = useState<string>(() => {
+    const list = loadSavedKeyList();
+    return getSavedGeminiApiKey() || list[0] || '';
+  });
+  const [newApiKey, setNewApiKey] = useState('');
   const [isAnalysing, setIsAnalysing] = useState(false);
   const [progress, setProgress] = useState(0);
   const [status, setStatus] = useState('');
@@ -104,6 +146,38 @@ export function AdminPanel({ onBack }: { onBack: () => void }) {
     toast.success('Admin panel unlocked');
   };
 
+  const handleAddApiKey = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = newApiKey.trim();
+    if (!trimmed) return;
+    if (apiKeys.includes(trimmed)) {
+      setActiveApiKey(trimmed);
+      saveGeminiApiKey(trimmed);
+      setNewApiKey('');
+      toast.message('Key already saved — set as active');
+      return;
+    }
+    const next = [trimmed, ...apiKeys];
+    setApiKeys(next);
+    persistKeyList(next);
+    setActiveApiKey(trimmed);
+    saveGeminiApiKey(trimmed);
+    setNewApiKey('');
+    toast.success('API key added & set as active');
+  };
+
+  const handleDeleteApiKey = (target: string) => {
+    const next = apiKeys.filter((k) => k !== target);
+    setApiKeys(next);
+    persistKeyList(next);
+    if (activeApiKey === target) {
+      const fallback = next[0] || '';
+      setActiveApiKey(fallback);
+      saveGeminiApiKey(fallback);
+    }
+    toast.message('API key deleted');
+  };
+
   const handleCancelAnalysis = () => {
     cancelRunIdRef.current += 1;
     setIsAnalysing(false);
@@ -123,7 +197,10 @@ export function AdminPanel({ onBack }: { onBack: () => void }) {
         URL.revokeObjectURL(url);
         return;
       }
-      if (videoUrl) URL.revokeObjectURL(videoUrl);
+      if (videoUrl) {
+        const oldUrl = videoUrl;
+        window.setTimeout(() => URL.revokeObjectURL(oldUrl), 1000);
+      }
       setVideoFile(file);
       setVideoUrl(url);
       setMetadata(sourceUrl ? { ...meta, sourceUrl } : meta);
@@ -178,6 +255,7 @@ export function AdminPanel({ onBack }: { onBack: () => void }) {
         try {
           const detected = await detectVideoTextOverlays({
             mode: textMode,
+            geminiApiKey: activeApiKey || undefined,
             referenceFile: file,
             videoUrl: url,
             duration: meta.duration,
@@ -292,7 +370,10 @@ export function AdminPanel({ onBack }: { onBack: () => void }) {
       });
       toast.success('Published official template to Explore!');
       setVideoFile(null);
-      if (videoUrl) URL.revokeObjectURL(videoUrl);
+      if (videoUrl) {
+        const oldUrl = videoUrl;
+        window.setTimeout(() => URL.revokeObjectURL(oldUrl), 1000);
+      }
       setVideoUrl(null);
       setMetadata(null);
       setSlots([]);
@@ -600,6 +681,76 @@ export function AdminPanel({ onBack }: { onBack: () => void }) {
                 </div>
               </section>
             )}
+
+            {/* API Key Manager (Browser LocalStorage — Never Stored on Server) */}
+            <section className="space-y-3 rounded-2xl border border-white/10 bg-[#111114] p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="flex items-center gap-2 text-sm font-semibold">
+                  <KeyRound className="h-4 w-4 text-[#8B5CF6]" />
+                  Gemini API Keys (Local Browser Only)
+                </h2>
+                <Badge variant={apiKeys.length > 0 ? 'default' : 'neutral'} className="tabular-nums">
+                  {apiKeys.length} {apiKeys.length === 1 ? 'key' : 'keys'} saved
+                </Badge>
+              </div>
+              <p className="text-[11px] text-text-muted">
+                Add your own Gemini key for Vision AI text detection. Keys are stored only in this browser&apos;s{' '}
+                <code className="font-mono">localStorage</code> — other users&apos; private keys are never sent to the server.
+              </p>
+
+              <form onSubmit={handleAddApiKey} className="flex flex-col gap-2 sm:flex-row">
+                <input
+                  type="password"
+                  value={newApiKey}
+                  onChange={(e) => setNewApiKey(e.target.value)}
+                  placeholder="Paste Gemini API key..."
+                  className="min-w-0 flex-1 rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 font-mono text-xs text-white focus:border-accent focus:outline-none"
+                />
+                <Button type="submit" size="sm" disabled={!newApiKey.trim()}>
+                  <Plus className="h-3.5 w-3.5" />
+                  Add Key
+                </Button>
+              </form>
+
+              {apiKeys.length > 0 && (
+                <div className="space-y-1.5">
+                  {apiKeys.map((key) => {
+                    const isActive = key === activeApiKey;
+                    return (
+                      <div
+                        key={key}
+                        className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-xs ${
+                          isActive
+                            ? 'border-accent bg-accent-soft/40 text-white'
+                            : 'border-white/10 bg-[#09090B] text-text-secondary'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveApiKey(key);
+                            saveGeminiApiKey(key);
+                            toast.success('Active Gemini API key updated');
+                          }}
+                          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                        >
+                          <span className="font-mono text-[11px]">{maskApiKey(key)}</span>
+                          {isActive && <Badge variant="success">Active</Badge>}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteApiKey(key)}
+                          className="rounded p-1 text-text-muted hover:bg-panel-hover hover:text-red-300"
+                          title="Delete API key"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
 
             {/* 3. Published Cloud Templates */}
             <section className="space-y-3 rounded-2xl border border-white/10 bg-[#111114] p-5">
