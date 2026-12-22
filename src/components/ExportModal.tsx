@@ -140,6 +140,7 @@ export function ExportModal({ open, onClose, onOpenExplore }: ExportModalProps) 
       triggerMp4Download(blob, projectName);
 
       // If user remixed an official template without an After video yet, upgrade it in place!
+      const uploadToastId = toast.loading('Uploading to Explore Cloud so all devices can see it…');
       try {
         let message = 'Exported & published to Explore for all devices!';
         let cloudFailedReason: string | undefined;
@@ -185,6 +186,7 @@ export function ExportModal({ open, onClose, onOpenExplore }: ExportModalProps) 
 
         if (cloudFailedReason) {
           toast.warning(message, {
+            id: uploadToastId,
             description: `${cloudFailedReason}. Open Explore to retry uploading to Cloud.`,
             action: onOpenExplore
               ? {
@@ -198,6 +200,7 @@ export function ExportModal({ open, onClose, onOpenExplore }: ExportModalProps) 
           });
         } else {
           toast.success(message, {
+            id: uploadToastId,
             action: onOpenExplore
               ? {
                   label: 'View in Explore',
@@ -210,7 +213,7 @@ export function ExportModal({ open, onClose, onOpenExplore }: ExportModalProps) 
           });
         }
       } catch {
-        toast.success(`MP4 exported (${formatBytes(blob.size)})`);
+        toast.success(`MP4 exported (${formatBytes(blob.size)})`, { id: uploadToastId });
       }
     } catch (err) {
       if ((err as DOMException)?.name === 'AbortError') {

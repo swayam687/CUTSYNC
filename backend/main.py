@@ -447,7 +447,7 @@ async def create_template(
     try:
         before_bytes = await before_video.read()
         if len(before_bytes) > MAX_BYTES:
-            raise HTTPException(status_code=413, detail="Before video exceeds 50 MB limit.")
+            raise HTTPException(status_code=413, detail="Before video exceeds 95 MB limit.")
         before_tmp.write(before_bytes)
         before_tmp.close()
 
@@ -462,7 +462,7 @@ async def create_template(
             after_bytes = await after_video.read()
             if len(after_bytes) > MAX_BYTES:
                 after_tmp.close()
-                raise HTTPException(status_code=413, detail="After video exceeds 50 MB limit.")
+                raise HTTPException(status_code=413, detail="After video exceeds 95 MB limit.")
             after_tmp.write(after_bytes)
             after_tmp.close()
             after_url, after_public_id = await asyncio.to_thread(
@@ -577,7 +577,7 @@ async def attach_after_video(
     try:
         after_bytes = await after_video.read()
         if len(after_bytes) > MAX_BYTES:
-            raise HTTPException(status_code=413, detail="After video exceeds 50 MB limit.")
+            raise HTTPException(status_code=413, detail="After video exceeds 95 MB limit.")
         after_tmp.write(after_bytes)
         after_tmp.close()
 

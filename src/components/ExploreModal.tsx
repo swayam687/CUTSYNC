@@ -13,6 +13,7 @@ import {
   HardDrive,
   Volume2,
   VolumeX,
+  RefreshCw,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
@@ -126,18 +127,30 @@ export function ExploreModal({ open, onClose, onUseTemplate }: ExploreModalProps
             <div>
               <h2 className="text-sm font-semibold text-text-primary">Explore Templates</h2>
               <p className="text-[11px] text-text-secondary">
-                Side-by-side Before &amp; After edits (Neon Cloud + Local IndexedDB)
+                Shared across all devices (Neon Cloud + Cloudinary)
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-lg p-1.5 text-text-muted hover:bg-panel-hover hover:text-text-primary"
-            aria-label="Close explore"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => void reloadTemplates()}
+              disabled={loading}
+              className="rounded-lg p-1.5 text-text-muted hover:bg-panel-hover hover:text-text-primary disabled:opacity-40"
+              title="Refresh templates from Cloud"
+              aria-label="Refresh explore templates"
+            >
+              <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg p-1.5 text-text-muted hover:bg-panel-hover hover:text-text-primary"
+              aria-label="Close explore"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto p-5">

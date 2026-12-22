@@ -114,6 +114,8 @@ export function AdminPanel({ onBack }: { onBack: () => void }) {
   const [isPublishing, setIsPublishing] = useState(false);
 
   const [remoteTemplates, setRemoteTemplates] = useState<RemoteExploreTemplate[]>([]);
+  const [previewTemplateId, setPreviewTemplateId] = useState<number | null>(null);
+  const [isRefreshingTemplates, setIsRefreshingTemplates] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const cancelRunIdRef = useRef(0);
 
@@ -122,12 +124,17 @@ export function AdminPanel({ onBack }: { onBack: () => void }) {
     'http://localhost:8000';
 
   const loadPublished = async () => {
-    const all = await listAllExploreTemplates();
-    setRemoteTemplates(
-      all
-        .filter((i): i is Extract<typeof i, { kind: 'remote' }> => i.kind === 'remote')
-        .map((i) => i.remote)
-    );
+    setIsRefreshingTemplates(true);
+    try {
+      const all = await listAllExploreTemplates();
+      setRemoteTemplates(
+        all
+          .filter((i): i is Extract<typeof i, { kind: 'remote' }> => i.kind === 'remote')
+          .map((i) => i.remote)
+      );
+    } finally {
+      setIsRefreshingTemplates(false);
+    }
   };
 
   useEffect(() => {
@@ -754,34 +761,111 @@ export function AdminPanel({ onBack }: { onBack: () => void }) {
 
             {/* 3. Published Cloud Templates */}
             <section className="space-y-3 rounded-2xl border border-white/10 bg-[#111114] p-5">
-              <h2 className="text-sm font-semibold">
-                Published Templates in Neon ({remoteTemplates.length})
-              </h2>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h2 className="text-sm font-semibold">
+                    All Explore Templates in Neon ({remoteTemplates.length})
+                  </h2>
+                  <p className="text-[11px] text-text-muted">
+                    Includes Official &amp; Community uploads from all devices. Preview or delete any template.
+                  </p>
+                </div>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={isRefreshingTemplates}
+                  onClick={() => void loadPublished()}
+                >
+                  {isRefreshingTemplates ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : null}
+                  {isRefreshingTemplates ? 'Refreshing…' : 'Refresh'}
+                </Button>
+              </div>
               {remoteTemplates.length === 0 ? (
                 <p className="text-xs text-text-muted">No cloud templates yet.</p>
               ) : (
-                <div className="space-y-2">
-                  {remoteTemplates.map((t) => (
-                    <div
-                      key={t.id}
-                      className="flex items-center justify-between gap-3 rounded-lg border border-white/10 bg-[#09090B] px-3 py-2 text-xs"
-                    >
-                      <div className="min-w-0">
-                        <p className="truncate font-semibold text-white">{t.title}</p>
-                        <p className="font-mono text-[10px] text-text-muted">
-                          #{t.id} · {t.after_video_url ? 'Side-by-Side' : 'Waiting for first recreation'} · {t.uses_count} uses
-                        </p>
-                      </div>
-                      <Button
-                        variant="destructive"
-                        size="sm"
-                        onClick={() => void handleDeleteRemote(t.id)}
+                <div className="space-y-2.5">
+                  {remoteTemplates.map((t) => {
+                    const isPreviewOpen = previewTemplateId === t.id;
+                    return (
+                      <div
+                        key={t.id}
+                        className="rounded-lg border border-white/10 bg-[#09090B] p-3 text-xs"
                       >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        Delete
-                      </Button>
-                    </div>
-                  ))}
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <p className="truncate font-semibold text-white">{t.title}</p>
+                              <Badge
+                                variant={t.is_official ? 'default' : 'neutral'}
+                                className="px-1.5 py-0 text-[9px]"
+                              >
+                                {t.is_official ? 'Official' : 'Community'}
+                              </Badge>
+                            </div>
+                            <p className="mt-0.5 font-mono text-[10px] text-text-muted">
+                              #{t.id} · by {t.creator_name || 'Creator'} ·{' '}
+                              {t.after_video_url ? 'Side-by-Side' : 'Waiting for first recreation'} ·{' '}
+                              {t.uses_count} uses
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-1.5">
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              onClick={() =>
+                                setPreviewTemplateId(isPreviewOpen ? null : t.id)
+                              }
+                            >
+                              {isPreviewOpen ? 'Hide' : 'Preview'}
+                            </Button>
+                            <Button
+                              variant="destructive"
+                              size="sm"
+                              onClick={() => void handleDeleteRemote(t.id)}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                              Delete
+                            </Button>
+                          </div>
+                        </div>
+
+                        {isPreviewOpen && (
+                          <div className="mt-3 grid grid-cols-1 gap-2 border-t border-white/10 pt-3 sm:grid-cols-2">
+                            <div className="space-y-1">
+                              <p className="font-mono text-[10px] uppercase tracking-wider text-[#A1A1AA]">
+                                Before (Original)
+                              </p>
+                              <video
+                                src={t.before_video_url}
+                                controls
+                                playsInline
+                                className="aspect-[9/16] max-h-72 w-full rounded-lg bg-black object-contain"
+                              />
+                            </div>
+                            <div className="space-y-1">
+                              <p className="font-mono text-[10px] uppercase tracking-wider text-[#A1A1AA]">
+                                After (Recreated)
+                              </p>
+                              {t.after_video_url ? (
+                                <video
+                                  src={t.after_video_url}
+                                  controls
+                                  playsInline
+                                  className="aspect-[9/16] max-h-72 w-full rounded-lg bg-black object-contain"
+                                />
+                              ) : (
+                                <div className="flex aspect-[9/16] max-h-72 w-full items-center justify-center rounded-lg border border-dashed border-white/15 bg-[#111114] p-3 text-center text-[11px] text-[#71717A]">
+                                  No recreation uploaded yet
+                                </div>
+                              )}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </section>
