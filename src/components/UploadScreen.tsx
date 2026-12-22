@@ -420,7 +420,7 @@ export function UploadScreen({ onStartAnalysis }: UploadScreenProps) {
                       1. Copy Reel Link
                     </button>
                     <a
-                      href="https://cobalt.tools/"
+                      href="https://fastvideosave.net"
                       target="_blank"
                       rel="noopener noreferrer"
                       className="rounded-lg border border-white/15 bg-[#111114] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#18181B]"
