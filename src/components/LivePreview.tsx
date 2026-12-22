@@ -231,6 +231,7 @@ export function LivePreview() {
         <video
           ref={refVideoRef}
           src={referenceUrl}
+          muted={isMuted || Boolean(customAudioUrl)}
           playsInline
           preload="auto"
           className="hidden"
@@ -239,7 +240,13 @@ export function LivePreview() {
         />
       )}
       {customAudioUrl && (
-        <audio ref={audioRef} src={customAudioUrl} preload="auto" className="hidden" />
+        <audio
+          ref={audioRef}
+          src={customAudioUrl}
+          muted={isMuted}
+          preload="auto"
+          className="hidden"
+        />
       )}
 
       {/* Canvas Viewport */}

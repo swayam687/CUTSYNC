@@ -221,6 +221,7 @@ export class PreviewRenderer {
     this.applyAudioSettings();
 
     if (this.refVideo) {
+      this.refVideo.muted = this.isMuted || this.useCustomAudio;
       this.refVideo.currentTime = Math.min(
         this.currentTime,
         Math.max(0, this.duration - 0.02)
@@ -229,6 +230,7 @@ export class PreviewRenderer {
     }
 
     if (this.masterAudio && this.useCustomAudio) {
+      this.masterAudio.muted = this.isMuted;
       const maxAud = Number.isFinite(this.masterAudio.duration)
         ? this.masterAudio.duration
         : this.duration;

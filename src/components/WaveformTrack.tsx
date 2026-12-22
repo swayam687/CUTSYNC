@@ -51,6 +51,9 @@ export function WaveformTrack({
     });
 
     wsRef.current = ws;
+    // Visual-only waveform — never emit audio (prevents double/echo playback)
+    ws.setMuted(true);
+    ws.setVolume(0);
 
     ws.on('ready', () => {
       if (!disposed) {
