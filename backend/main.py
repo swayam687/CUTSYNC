@@ -352,6 +352,37 @@ def _require_admin(x_admin_secret: Optional[str]) -> None:
         raise HTTPException(status_code=401, detail="Invalid admin passcode.")
 
 
+async def _stream_upload_to_tempfile(
+    upload: UploadFile,
+    max_bytes: int,
+    label: str,
+    suffix: str = ".mp4",
+) -> str:
+    """Streams an UploadFile directly to disk in 1 MB chunks to stay low-RAM on Render."""
+    tmp = tempfile.NamedTemporaryFile(suffix=suffix, delete=False)
+    tmp_path = tmp.name
+    total = 0
+    try:
+        while True:
+            chunk = await upload.read(1024 * 1024)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"{label} exceeds {max_bytes // (1024 * 1024)} MB limit.",
+                )
+            tmp.write(chunk)
+        tmp.close()
+        return tmp_path
+    except Exception:
+        if not tmp.closed:
+            tmp.close()
+        _cleanup_file(tmp_path)
+        raise
+
+
 def _upload_video_to_cloudinary(file_path: str, folder: str = "cutsync/templates") -> tuple[str, str]:
     if not CLOUDINARY_CONFIGURED:
         raise HTTPException(
@@ -438,36 +469,28 @@ async def create_template(
     if is_official or is_featured:
         _require_admin(x_admin_secret)
 
-    before_tmp = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False)
-    before_path = before_tmp.name
+    before_path: Optional[str] = None
     after_path: Optional[str] = None
     before_public_id: Optional[str] = None
     after_public_id: Optional[str] = None
 
     try:
-        before_bytes = await before_video.read()
-        if len(before_bytes) > MAX_BYTES:
-            raise HTTPException(status_code=413, detail="Before video exceeds 95 MB limit.")
-        before_tmp.write(before_bytes)
-        before_tmp.close()
-
-        before_url, before_public_id = await asyncio.to_thread(
-            _upload_video_to_cloudinary, before_path
-        )
-
-        after_url: Optional[str] = None
+        # Stream both uploads straight to disk (1 MB chunks) — avoids Render 512 MB OOM
+        before_path = await _stream_upload_to_tempfile(before_video, MAX_BYTES, "Before video")
         if after_video is not None:
-            after_tmp = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False)
-            after_path = after_tmp.name
-            after_bytes = await after_video.read()
-            if len(after_bytes) > MAX_BYTES:
-                after_tmp.close()
-                raise HTTPException(status_code=413, detail="After video exceeds 95 MB limit.")
-            after_tmp.write(after_bytes)
-            after_tmp.close()
-            after_url, after_public_id = await asyncio.to_thread(
-                _upload_video_to_cloudinary, after_path
+            after_path = await _stream_upload_to_tempfile(after_video, MAX_BYTES, "After video")
+
+        # Upload Before & After to Cloudinary IN PARALLEL to cut upload time roughly in half
+        if after_path is not None:
+            (before_url, before_public_id), (after_url, after_public_id) = await asyncio.gather(
+                asyncio.to_thread(_upload_video_to_cloudinary, before_path),
+                asyncio.to_thread(_upload_video_to_cloudinary, after_path),
             )
+        else:
+            before_url, before_public_id = await asyncio.to_thread(
+                _upload_video_to_cloudinary, before_path
+            )
+            after_url = None
 
         async with db_pool.acquire() as conn:
             row = await conn.fetchrow(
@@ -506,9 +529,8 @@ async def create_template(
         await asyncio.to_thread(_delete_from_cloudinary, after_public_id)
         raise
     finally:
-        if not before_tmp.closed:
-            before_tmp.close()
-        _cleanup_file(before_path)
+        if before_path:
+            _cleanup_file(before_path)
         if after_path:
             _cleanup_file(after_path)
 
@@ -570,16 +592,11 @@ async def attach_after_video(
     if existing["after_video_url"]:
         return {"updated": False, "after_video_url": existing["after_video_url"]}
 
-    after_tmp = tempfile.NamedTemporaryFile(suffix=".mp4", delete=False)
-    after_path = after_tmp.name
+    after_path: Optional[str] = None
     after_public_id: Optional[str] = None
 
     try:
-        after_bytes = await after_video.read()
-        if len(after_bytes) > MAX_BYTES:
-            raise HTTPException(status_code=413, detail="After video exceeds 95 MB limit.")
-        after_tmp.write(after_bytes)
-        after_tmp.close()
+        after_path = await _stream_upload_to_tempfile(after_video, MAX_BYTES, "After video")
 
         after_url, after_public_id = await asyncio.to_thread(
             _upload_video_to_cloudinary, after_path
@@ -604,9 +621,8 @@ async def attach_after_video(
         await asyncio.to_thread(_delete_from_cloudinary, after_public_id)
         raise
     finally:
-        if not after_tmp.closed:
-            after_tmp.close()
-        _cleanup_file(after_path)
+        if after_path:
+            _cleanup_file(after_path)
 
 
 @app.post("/api/fetch-reel")
