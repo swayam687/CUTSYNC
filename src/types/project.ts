@@ -72,7 +72,7 @@ export interface CutSampleCache {
   times: number[];
 }
 
-export type ExportQualityPreset = 'instagram-best' | 'balanced' | 'mobile-fast';
+export type ExportQualityPreset = 'studio-master' | 'instagram-best' | 'balanced' | 'mobile-fast';
 
 export interface ExportOptions {
   qualityPreset: ExportQualityPreset;

@@ -48,6 +48,8 @@ export class PreviewRenderer {
     if (!ctx) {
       throw new Error('Canvas 2D context unavailable for preview renderer.');
     }
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
     this.ctx = ctx;
     this.callbacks = callbacks;
   }
@@ -56,6 +58,9 @@ export class PreviewRenderer {
     if (this.canvas.width !== width || this.canvas.height !== height) {
       this.canvas.width = width;
       this.canvas.height = height;
+      // Resizing a canvas resets its 2D context state — re-enable high-quality resampling
+      this.ctx.imageSmoothingEnabled = true;
+      this.ctx.imageSmoothingQuality = 'high';
       this.renderFrameAt(this.currentTime);
     }
   }

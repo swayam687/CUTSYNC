@@ -133,7 +133,7 @@ function createRenderSurface(width: number, height: number): {
 } {
   if (typeof OffscreenCanvas !== 'undefined') {
     const off = new OffscreenCanvas(width, height);
-    const ctx = off.getContext('2d', { alpha: false });
+    const ctx = off.getContext('2d', { alpha: false, colorSpace: 'srgb' });
     if (ctx) {
       ctx.imageSmoothingEnabled = true;
       ctx.imageSmoothingQuality = 'high';
@@ -143,7 +143,7 @@ function createRenderSurface(width: number, height: number): {
   const el = document.createElement('canvas');
   el.width = width;
   el.height = height;
-  const ctx = el.getContext('2d', { alpha: false });
+  const ctx = el.getContext('2d', { alpha: false, colorSpace: 'srgb' });
   if (!ctx) throw new Error('Could not initialize export render canvas.');
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = 'high';
@@ -239,6 +239,10 @@ async function loadVideo(url: string): Promise<HTMLVideoElement> {
 export function getRecommendedBitrateMbps(
   options: Pick<ExportOptions, 'qualityPreset' | 'resolution' | 'fps'>
 ): number {
+  if (options.qualityPreset === 'studio-master') {
+    if (options.resolution === '720p') return 14;
+    return options.fps >= 60 ? 32 : 24;
+  }
   if (options.qualityPreset === 'balanced') return 8;
   if (options.qualityPreset === 'mobile-fast') return 8;
   // Instagram Best (Recommended)
@@ -570,8 +574,8 @@ export async function exportTimelineToMp4(params: {
         duration: frameDurationUs,
       });
 
-      // Force a keyframe every 2 seconds (and high-bitrate VBR handles dark/high-motion scenes)
-      const keyFrame = frameIdx % (fps * 2) === 0;
+      // Force a keyframe at EVERY hard cut AND every 2 seconds so P-frames never smear after cuts
+      const keyFrame = isSlotStart || frameIdx % (fps * 2) === 0;
       videoEncoder.encode(frame, { keyFrame });
       frame.close();
 
@@ -805,9 +809,9 @@ async function exportWithFfmpegFallback(params: {
     '-pix_fmt',
     'yuv420p',
     '-crf',
-    '17',
+    options.qualityPreset === 'studio-master' ? '14' : '17',
     '-preset',
-    'medium',
+    options.qualityPreset === 'studio-master' ? 'slow' : 'medium',
     '-movflags',
     '+faststart',
     'output.mp4'

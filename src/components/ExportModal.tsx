@@ -32,6 +32,14 @@ const QUALITY_PRESETS: Array<{
   detail: (fps: 30 | 60) => string;
 }> = [
   {
+    id: 'studio-master',
+    title: 'Studio Master (Near-Lossless)',
+    badge: 'Max Quality',
+    resolution: '1080p',
+    detail: (fps) =>
+      `1080p • ${fps >= 60 ? 32 : 24} Mbps • Keyframe-per-cut • Largest file`,
+  },
+  {
     id: 'instagram-best',
     title: 'Instagram Best',
     badge: 'Recommended',

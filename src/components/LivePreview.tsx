@@ -91,14 +91,29 @@ export function LivePreview() {
 
   const duration = metadata?.duration ?? 0;
 
+  const isCompactViewport = typeof window !== 'undefined' && window.innerWidth < 768;
+  const targetShortSide = isCompactViewport ? 720 : 1080;
+
   const canvasW =
     exportOptions.aspect === '9:16'
-      ? 540
-      : Math.min(720, metadata?.width || 540);
+      ? targetShortSide
+      : exportOptions.aspect === '4:5'
+        ? targetShortSide
+        : exportOptions.aspect === '1:1'
+          ? targetShortSide
+          : exportOptions.aspect === '16:9'
+            ? Math.round((targetShortSide * 16) / 9)
+            : Math.min(1920, metadata?.width || targetShortSide);
   const canvasH =
     exportOptions.aspect === '9:16'
-      ? 960
-      : Math.round(canvasW * ((metadata?.height || 960) / (metadata?.width || 540)));
+      ? Math.round((targetShortSide * 16) / 9)
+      : exportOptions.aspect === '4:5'
+        ? Math.round((targetShortSide * 5) / 4)
+        : exportOptions.aspect === '1:1'
+          ? targetShortSide
+          : exportOptions.aspect === '16:9'
+            ? targetShortSide
+            : Math.round(canvasW * ((metadata?.height || 1920) / (metadata?.width || 1080)));
 
   // Instantiate PreviewRenderer once
   useEffect(() => {
