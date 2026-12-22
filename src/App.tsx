@@ -18,6 +18,7 @@ import {
 import { analyzeAudioBeats, emptyBeatAnalysis } from '@/engine/beatDetector';
 import { detectVideoTextOverlays, type TextDetectionMode } from '@/engine/textDetector';
 import { restoreLatestProjectFromIndexedDB } from '@/engine/projectStorage';
+import { autoSyncPendingLocalTemplates } from '@/lib/exploreStore';
 import { useProjectStore } from '@/store/useProjectStore';
 import type { CutSensitivity } from '@/types/project';
 
@@ -68,6 +69,22 @@ export default function App() {
     const onHashChange = () => setIsAdminRoute(window.location.hash === '#admin');
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
+  // Auto-sync any Local-only Explore templates on load & when network reconnects
+  useEffect(() => {
+    const runSync = () => {
+      void autoSyncPendingLocalTemplates().then((count) => {
+        if (count > 0) {
+          toast.success(
+            `Synced ${count} pending template${count === 1 ? '' : 's'} to Explore Cloud!`
+          );
+        }
+      });
+    };
+    runSync();
+    window.addEventListener('online', runSync);
+    return () => window.removeEventListener('online', runSync);
   }, []);
 
   // Restore latest saved project from IndexedDB on refresh

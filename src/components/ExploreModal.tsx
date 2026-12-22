@@ -19,6 +19,7 @@ import { toast } from 'sonner';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
+  autoSyncPendingLocalTemplates,
   deleteExploreTemplate,
   incrementRemoteTemplateUse,
   listAllExploreTemplates,
@@ -42,6 +43,10 @@ export function ExploreModal({ open, onClose, onUseTemplate }: ExploreModalProps
   const reloadTemplates = async () => {
     setLoading(true);
     try {
+      const synced = await autoSyncPendingLocalTemplates();
+      if (synced > 0) {
+        toast.success(`Synced ${synced} pending template${synced === 1 ? '' : 's'} to Cloud!`);
+      }
       const list = await listAllExploreTemplates();
       setTemplates(list);
     } finally {

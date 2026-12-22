@@ -55,6 +55,59 @@ function getApiBaseUrl(): string {
 }
 
 /**
+ * Retries a fetch request on transient network drops (ERR_NETWORK_CHANGED,
+ * ERR_INTERNET_DISCONNECTED) or Render cold-start 502/503/504 responses.
+ */
+async function fetchWithRetry(
+  url: string,
+  init: RequestInit,
+  attempts = 3
+): Promise<Response> {
+  let lastErr: unknown;
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      const res = await fetch(url, init);
+      if ([502, 503, 504].includes(res.status) && attempt < attempts) {
+        await new Promise((r) => setTimeout(r, attempt * 2000));
+        continue;
+      }
+      return res;
+    } catch (err) {
+      lastErr = err;
+      if (attempt < attempts) {
+        await new Promise((r) => setTimeout(r, attempt * 2000));
+      }
+    }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('Network error during upload.');
+}
+
+let isAutoSyncing = false;
+
+/**
+ * Automatically uploads any Local-only templates stuck in IndexedDB to Neon + Cloudinary
+ * (runs silently on app load, when internet reconnects, and when opening Explore).
+ */
+export async function autoSyncPendingLocalTemplates(): Promise<number> {
+  if (isAutoSyncing) return 0;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return 0;
+  isAutoSyncing = true;
+  let syncedCount = 0;
+  try {
+    const locals = await listExploreTemplates();
+    for (const local of locals) {
+      const res = await syncLocalTemplateToCloud(local);
+      if (res.synced) {
+        syncedCount += 1;
+      }
+    }
+  } finally {
+    isAutoSyncing = false;
+  }
+  return syncedCount;
+}
+
+/**
  * Packages the Before video, After MP4, and anonymized Template Blueprint.
  * Uploads to the shared Neon/Cloudinary backend FIRST so all devices see it.
  * Falls back to local IndexedDB ONLY if the cloud upload fails, and returns
@@ -113,7 +166,7 @@ export async function publishToExplore(
     form.append('before_video', params.beforeFile, params.beforeFile.name || 'before.mp4');
     form.append('after_video', params.afterBlob, 'after.mp4');
 
-    const res = await fetch(`${getApiBaseUrl()}/api/templates`, {
+    const res = await fetchWithRetry(`${getApiBaseUrl()}/api/templates`, {
       method: 'POST',
       body: form,
     });
@@ -166,7 +219,7 @@ export async function syncLocalTemplateToCloud(
     form.append('before_video', record.beforeBlob, `before.${beforeExt}`);
     form.append('after_video', record.afterBlob, 'after.mp4');
 
-    const res = await fetch(`${getApiBaseUrl()}/api/templates`, {
+    const res = await fetchWithRetry(`${getApiBaseUrl()}/api/templates`, {
       method: 'POST',
       body: form,
     });
@@ -265,7 +318,7 @@ export async function attachAfterVideoToTemplate(
   try {
     const form = new FormData();
     form.append('after_video', afterBlob, 'after.mp4');
-    const res = await fetch(`${getApiBaseUrl()}/api/templates/${templateId}/after`, {
+    const res = await fetchWithRetry(`${getApiBaseUrl()}/api/templates/${templateId}/after`, {
       method: 'PATCH',
       body: form,
     });
