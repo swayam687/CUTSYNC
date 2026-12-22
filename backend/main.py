@@ -10,8 +10,10 @@ from typing import Optional
 from urllib.parse import parse_qsl, quote, urlencode, urlparse, urlunparse
 
 import asyncpg
+import time
 import cloudinary
 import cloudinary.uploader
+import cloudinary.utils
 import httpx
 import yt_dlp
 from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
@@ -447,6 +449,128 @@ async def list_templates():
             for row in rows
         ]
     }
+
+
+class DirectTemplateRequest(BaseModel):
+    title: str
+    creator_name: str = "Creator"
+    tags: str = ""
+    blueprint_json: str
+    before_video_url: str
+    after_video_url: Optional[str] = None
+    before_public_id: Optional[str] = None
+    after_public_id: Optional[str] = None
+    source_url: Optional[str] = None
+    is_official: bool = False
+    is_featured: bool = False
+
+
+class DirectAfterRequest(BaseModel):
+    after_video_url: str
+    after_public_id: Optional[str] = None
+
+
+@app.get("/api/cloudinary-sign")
+@limiter.limit("20/minute")
+async def sign_cloudinary_upload(request: Request):
+    """Returns a short-lived signature so the browser can upload videos straight to Cloudinary."""
+    if not CLOUDINARY_CONFIGURED:
+        raise HTTPException(status_code=503, detail="Cloudinary is not configured on server.")
+    timestamp = int(time.time())
+    folder = "cutsync/templates"
+    params_to_sign = {"timestamp": timestamp, "folder": folder}
+    signature = cloudinary.utils.api_sign_request(params_to_sign, CLOUDINARY_API_SECRET)
+    return {
+        "cloud_name": CLOUDINARY_CLOUD_NAME,
+        "api_key": CLOUDINARY_API_KEY,
+        "timestamp": timestamp,
+        "folder": folder,
+        "signature": signature,
+    }
+
+
+@app.post("/api/templates/direct")
+async def create_template_direct(
+    payload: DirectTemplateRequest,
+    x_admin_secret: Optional[str] = Header(default=None),
+):
+    """Saves a template whose Before/After videos were uploaded straight to Cloudinary."""
+    if db_pool is None:
+        raise HTTPException(status_code=503, detail="PostgreSQL database is not connected.")
+    if payload.is_official or payload.is_featured:
+        _require_admin(x_admin_secret)
+    if not payload.before_video_url.startswith("https://res.cloudinary.com/"):
+        raise HTTPException(status_code=400, detail="Invalid before_video_url host.")
+    if payload.after_video_url and not payload.after_video_url.startswith("https://res.cloudinary.com/"):
+        raise HTTPException(status_code=400, detail="Invalid after_video_url host.")
+
+    async with db_pool.acquire() as conn:
+        row = await conn.fetchrow(
+            """
+            INSERT INTO templates (
+                title, creator_name, tags, blueprint_json,
+                before_video_url, after_video_url,
+                before_public_id, after_public_id,
+                source_url, is_official, is_featured
+            )
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+            RETURNING id, title, creator_name, tags, blueprint_json,
+                      before_video_url, after_video_url, source_url,
+                      uses_count, is_official, is_featured, created_at
+            """,
+            payload.title.strip() or "My CUTSYNC Edit",
+            payload.creator_name.strip() or "Creator",
+            payload.tags.strip(),
+            payload.blueprint_json,
+            payload.before_video_url,
+            payload.after_video_url,
+            payload.before_public_id,
+            payload.after_public_id,
+            payload.source_url,
+            payload.is_official,
+            payload.is_featured,
+        )
+
+    return {
+        **dict(row),
+        "created_at": row["created_at"].isoformat() if row["created_at"] else None,
+    }
+
+
+@app.patch("/api/templates/{template_id}/after/direct")
+async def attach_after_video_direct(
+    template_id: int,
+    payload: DirectAfterRequest,
+):
+    if db_pool is None:
+        raise HTTPException(status_code=503, detail="PostgreSQL database is not connected.")
+    if not payload.after_video_url.startswith("https://res.cloudinary.com/"):
+        raise HTTPException(status_code=400, detail="Invalid after_video_url host.")
+
+    async with db_pool.acquire() as conn:
+        existing = await conn.fetchrow(
+            "SELECT id, after_video_url FROM templates WHERE id = $1",
+            template_id,
+        )
+        if not existing:
+            raise HTTPException(status_code=404, detail="Template not found.")
+        if existing["after_video_url"]:
+            return {"updated": False, "after_video_url": existing["after_video_url"]}
+
+        await conn.execute(
+            """
+            UPDATE templates
+            SET after_video_url = $1,
+                after_public_id = $2,
+                uses_count = uses_count + 1
+            WHERE id = $3 AND after_video_url IS NULL
+            """,
+            payload.after_video_url,
+            payload.after_public_id,
+            template_id,
+        )
+
+    return {"updated": True, "after_video_url": payload.after_video_url}
 
 
 @app.post("/api/templates")

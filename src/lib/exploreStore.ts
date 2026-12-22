@@ -134,11 +134,57 @@ export async function autoSyncPendingLocalTemplates(): Promise<{
   return { syncedCount, failedCount, lastError };
 }
 
+interface CloudinarySignResponse {
+  cloud_name: string;
+  api_key: string;
+  timestamp: number;
+  folder: string;
+  signature: string;
+}
+
+/**
+ * Uploads a video/audio blob directly from the browser to Cloudinary's global CDN
+ * using a short-lived signature from Render (bypasses Render's proxy & RAM limits completely).
+ */
+async function uploadBlobDirectToCloudinary(
+  blob: Blob,
+  fileName: string
+): Promise<{ secure_url: string; public_id: string }> {
+  const signRes = await fetchWithRetry(`${getApiBaseUrl()}/api/cloudinary-sign`, {
+    method: 'GET',
+  }, 2, 20_000);
+  if (!signRes.ok) {
+    throw new Error(`Could not sign Cloudinary upload (${signRes.status})`);
+  }
+  const sign = (await signRes.json()) as CloudinarySignResponse;
+
+  const form = new FormData();
+  form.append('file', blob, fileName);
+  form.append('api_key', sign.api_key);
+  form.append('timestamp', String(sign.timestamp));
+  form.append('folder', sign.folder);
+  form.append('signature', sign.signature);
+
+  const uploadUrl = `https://api.cloudinary.com/v1_1/${sign.cloud_name}/video/upload`;
+  const res = await fetchWithRetry(uploadUrl, { method: 'POST', body: form }, 2, 120_000);
+  if (!res.ok) {
+    let msg = `Cloudinary upload failed (${res.status})`;
+    try {
+      const data = (await res.json()) as { error?: { message?: string } };
+      if (data?.error?.message) msg = data.error.message;
+    } catch {
+      // keep default
+    }
+    throw new Error(msg);
+  }
+  const json = (await res.json()) as { secure_url: string; public_id: string };
+  return { secure_url: json.secure_url, public_id: json.public_id };
+}
+
 /**
  * Packages the Before video, After MP4, and anonymized Template Blueprint.
- * Uploads to the shared Neon/Cloudinary backend FIRST so all devices see it.
- * Falls back to local IndexedDB ONLY if the cloud upload fails, and returns
- * the exact error message so the UI can explain why.
+ * Uploads videos DIRECTLY to Cloudinary in parallel (no Render proxy timeouts/resets),
+ * then saves the tiny JSON blueprint to Neon PostgreSQL.
  */
 export async function publishToExplore(
   params: PublishExploreParams
@@ -178,25 +224,31 @@ export async function publishToExplore(
   let errorMsg: string | undefined;
 
   try {
-    const form = new FormData();
-    form.append('title', record.title);
-    form.append('creator_name', record.creator);
-    form.append('tags', params.aspect);
-    form.append(
-      'blueprint_json',
-      JSON.stringify({
-        duration: record.duration,
-        aspect: record.aspect,
-        ...blueprint,
-      })
-    );
-    form.append('before_video', params.beforeFile, params.beforeFile.name || 'before.mp4');
-    form.append('after_video', params.afterBlob, 'after.mp4');
+    const beforeExt = params.beforeFile.type.startsWith('audio/') ? 'wav' : 'mp4';
+    const [beforeUp, afterUp] = await Promise.all([
+      uploadBlobDirectToCloudinary(params.beforeFile, params.beforeFile.name || `before.${beforeExt}`),
+      uploadBlobDirectToCloudinary(params.afterBlob, 'after.mp4'),
+    ]);
 
-    const res = await fetchWithRetry(`${getApiBaseUrl()}/api/templates`, {
+    const res = await fetchWithRetry(`${getApiBaseUrl()}/api/templates/direct`, {
       method: 'POST',
-      body: form,
-    });
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: record.title,
+        creator_name: record.creator,
+        tags: params.aspect,
+        blueprint_json: JSON.stringify({
+          duration: record.duration,
+          aspect: record.aspect,
+          ...blueprint,
+        }),
+        before_video_url: beforeUp.secure_url,
+        after_video_url: afterUp.secure_url,
+        before_public_id: beforeUp.public_id,
+        after_public_id: afterUp.public_id,
+      }),
+    }, 2, 30_000);
+
     if (res.ok) {
       syncedRemote = true;
     } else {
@@ -210,8 +262,8 @@ export async function publishToExplore(
     }
   } catch (err) {
     errorMsg =
-      err instanceof Error ? err.message : 'Network error — could not reach backend server.';
-    console.warn('[CUTSYNC Explore] Remote publish failed (saving locally in IndexedDB):', err);
+      err instanceof Error ? err.message : 'Network error — could not upload to Cloudinary.';
+    console.warn('[CUTSYNC Explore] Direct upload failed (saving locally in IndexedDB):', err);
   }
 
   // Only keep a local IndexedDB copy when cloud sync failed (prevents duplicates!)
@@ -223,33 +275,37 @@ export async function publishToExplore(
 }
 
 /**
- * Retries uploading a previously Local-only template to the shared Cloud backend.
+ * Retries uploading a previously Local-only template directly to Cloudinary + Neon.
  * On success, removes the duplicate local IndexedDB copy.
  */
 export async function syncLocalTemplateToCloud(
   record: ExploreTemplateRecord
 ): Promise<{ synced: boolean; error?: string }> {
   try {
-    const form = new FormData();
-    form.append('title', record.title);
-    form.append('creator_name', record.creator);
-    form.append('tags', record.aspect);
-    form.append(
-      'blueprint_json',
-      JSON.stringify({
-        duration: record.duration,
-        aspect: record.aspect,
-        ...record.blueprint,
-      })
-    );
     const beforeExt = record.beforeBlob.type.startsWith('audio/') ? 'wav' : 'mp4';
-    form.append('before_video', record.beforeBlob, `before.${beforeExt}`);
-    form.append('after_video', record.afterBlob, 'after.mp4');
+    const [beforeUp, afterUp] = await Promise.all([
+      uploadBlobDirectToCloudinary(record.beforeBlob, `before.${beforeExt}`),
+      uploadBlobDirectToCloudinary(record.afterBlob, 'after.mp4'),
+    ]);
 
-    const res = await fetchWithRetry(`${getApiBaseUrl()}/api/templates`, {
+    const res = await fetchWithRetry(`${getApiBaseUrl()}/api/templates/direct`, {
       method: 'POST',
-      body: form,
-    });
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: record.title,
+        creator_name: record.creator,
+        tags: record.aspect,
+        blueprint_json: JSON.stringify({
+          duration: record.duration,
+          aspect: record.aspect,
+          ...record.blueprint,
+        }),
+        before_video_url: beforeUp.secure_url,
+        after_video_url: afterUp.secure_url,
+        before_public_id: beforeUp.public_id,
+        after_public_id: afterUp.public_id,
+      }),
+    }, 2, 30_000);
 
     if (!res.ok) {
       let msg = `Server error (${res.status})`;
@@ -267,7 +323,7 @@ export async function syncLocalTemplateToCloud(
   } catch (err) {
     return {
       synced: false,
-      error: err instanceof Error ? err.message : 'Could not reach backend server.',
+      error: err instanceof Error ? err.message : 'Could not upload to Cloudinary.',
     };
   }
 }
@@ -343,12 +399,20 @@ export async function attachAfterVideoToTemplate(
   afterBlob: Blob
 ): Promise<{ updated: boolean; after_video_url?: string }> {
   try {
-    const form = new FormData();
-    form.append('after_video', afterBlob, 'after.mp4');
-    const res = await fetchWithRetry(`${getApiBaseUrl()}/api/templates/${templateId}/after`, {
-      method: 'PATCH',
-      body: form,
-    });
+    const uploaded = await uploadBlobDirectToCloudinary(afterBlob, 'after.mp4');
+    const res = await fetchWithRetry(
+      `${getApiBaseUrl()}/api/templates/${templateId}/after/direct`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          after_video_url: uploaded.secure_url,
+          after_public_id: uploaded.public_id,
+        }),
+      },
+      2,
+      30_000
+    );
     if (!res.ok) return { updated: false };
     return (await res.json()) as { updated: boolean; after_video_url?: string };
   } catch {
