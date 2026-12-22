@@ -92,6 +92,7 @@ export function UploadScreen({ onStartAnalysis }: UploadScreenProps) {
   const [highlightDropzone, setHighlightDropzone] = useState(false);
   const [reelUrl, setReelUrl] = useState('');
   const [localError, setLocalError] = useState<string | null>(null);
+  const [showIgHelper, setShowIgHelper] = useState(false);
 
   const apiBaseUrl =
     (import.meta.env?.VITE_API_URL as string | undefined)?.replace(/\/+$/, '') ||
@@ -187,11 +188,22 @@ export function UploadScreen({ onStartAnalysis }: UploadScreenProps) {
         } catch {
           // Keep fallback message
         }
-        toast.error(message);
+        const isIgBlocked =
+          trimmed.toLowerCase().includes('instagram.com/') &&
+          (message.toLowerCase().includes('login') ||
+            message.toLowerCase().includes('cookies') ||
+            message.toLowerCase().includes('extract'));
+        setShowIgHelper(isIgBlocked);
+        if (isIgBlocked) {
+          toast.message('Instagram blocked direct fetch — use the quick download steps below.');
+        } else {
+          toast.error(message);
+        }
         setLocalError(message);
         pulseManualDropzone();
         return;
       }
+      setShowIgHelper(false);
 
       setFetchStage('Preparing Studio...');
       const blob = await response.blob();
@@ -378,6 +390,54 @@ export function UploadScreen({ onStartAnalysis }: UploadScreenProps) {
                 </p>
               </div>
             )}
+
+            {/* Quick 3-step Instagram download helper when Instagram blocks datacenter IP */}
+            <AnimatePresence>
+              {showIgHelper && !isFetchingUrl && (
+                <motion.div
+                  initial={{ opacity: 0, y: -4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0 }}
+                  className="mt-3 rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-xs text-amber-100"
+                >
+                  <p className="font-semibold">
+                    Quick workaround for login-walled Instagram Reels:
+                  </p>
+                  <ol className="mt-1.5 list-inside list-decimal space-y-1 text-[11px] text-amber-100/85">
+                    <li>Copy your Reel link below.</li>
+                    <li>Save the MP4 using a downloader in a new tab.</li>
+                    <li>Drop the downloaded MP4 into the upload box right below.</li>
+                  </ol>
+                  <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void navigator.clipboard.writeText(reelUrl.trim());
+                        toast.success('Reel link copied!');
+                      }}
+                      className="rounded-lg border border-amber-400/40 bg-amber-500/20 px-3 py-1.5 text-[11px] font-semibold text-amber-50 hover:bg-amber-500/30"
+                    >
+                      1. Copy Reel Link
+                    </button>
+                    <a
+                      href="https://cobalt.tools/"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="rounded-lg border border-white/15 bg-[#111114] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#18181B]"
+                    >
+                      2. Open Downloader ↗
+                    </a>
+                    <button
+                      type="button"
+                      onClick={() => inputRef.current?.click()}
+                      className="rounded-lg bg-[#7C3AED] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#6D28D9]"
+                    >
+                      3. Upload MP4
+                    </button>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
           </form>
 
           {/* Dropzone (pulses gently if URL fetch fails) */}
